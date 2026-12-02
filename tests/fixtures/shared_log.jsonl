@@ -1,0 +1,9 @@
+{"id": "s#1", "at": "2026-12-02T07:10:00Z", "who": "user", "text": "decided: move the v2 migration dry run to Thursday", "thread": "team:daily", "scope": "shared"}
+{"id": "s#2", "at": "2026-12-02T07:12:00Z", "who": "assistant", "text": "Confirmed: the dry run moves to Thursday, staging stays frozen until then.", "thread": "team:daily", "shared": true}
+{"id": "s#3", "at": "2026-12-02T07:15:00Z", "who": "user", "text": "personal medical appointment note that must stay private", "thread": "me:personal", "scope": "personal"}
+{"id": "s#4", "at": "2026-12-02T07:18:00Z", "who": "user", "text": "untagged diary line without explicit scope must never leak into shared", "thread": "me:diary"}
+{"id": "s#5", "at": "2026-12-02T07:20:00Z", "who": "user", "text": "reminder about the Acme deck deliverables before Friday", "thread": "team:daily", "scope": "shared"}
+{"id": "s#6", "at": "2026-12-02T07:22:00Z", "who": "user", "text": "status update for the Globex sync meeting", "thread": "team:daily", "scope": "shared"}
+{"id": "s#7", "at": "2026-12-02T07:25:00Z", "who": "user", "text": "plain text inside a client-titled thread must be skipped whole", "thread": "team:client-sync", "thread_title": "Globex weekly", "scope": "shared"}
+{"id": "s#8", "at": "2026-12-02T07:28:00Z", "who": "user", "text": "plain text in a client thread id must also be skipped whole", "thread": "acme-client-room", "scope": "shared"}
+{"id": "s#1", "at": "2026-12-02T07:10:00Z", "who": "user", "text": "duplicate of s#1 to verify dedup on ingest", "thread": "team:daily", "scope": "shared"}

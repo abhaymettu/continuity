@@ -1,0 +1,47 @@
+[project]
+name = "continuity"
+version = "0.1.0"
+description = "Lossless, age-fading memory of one long conversation for AI agents: a binary message tree with a budgeted view and zoom."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "LICENSES/*"]
+authors = [{ name = "Abhay Mettu" }]
+keywords = ["agents", "llm", "memory", "context", "summarization"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/abhaymettu/continuity"
+Source = "https://github.com/abhaymettu/continuity"
+Issues = "https://github.com/abhaymettu/continuity/issues"
+
+[project.scripts]
+continuity = "continuity.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/continuity"]
+
+[tool.uv]
+exclude-newer = "7 days"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+extend-ignore = ["SIM115", "TRY004", "PYI034", "SIM905"]  # the lock file is held open on purpose
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.15", "ty>=0.0.100"]

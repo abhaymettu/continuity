@@ -1,0 +1,11 @@
+continuity
+
+The message tree, the view's merge rule and the summary value order are ported
+from VictorTaelin/uniichat (https://github.com/VictorTaelin/uniichat), files
+Memory.ts and prompt.txt, licensed under the Apache License, Version 2.0
+(LICENSES/Apache-2.0.txt).
+
+The port is a rewrite in Python and changes the original: src/continuity/tree.py,
+src/continuity/view.py, src/continuity/build.py and src/continuity/compactor.py
+carry the ported rules. Everything else in this repository is under the MIT
+License (LICENSE).
