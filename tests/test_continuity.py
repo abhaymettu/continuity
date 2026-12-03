@@ -73,6 +73,7 @@ def nodes_log(store: Path, scope: str = "main") -> list[tuple[int, int]]:
 # tree shape
 
 
+# Claims C9 C10 C11
 def test_tree_shape_every_complete_node_built_once(tmp_path):
     n = 37
     store_with(tmp_path, n)
@@ -89,6 +90,7 @@ def test_tree_shape_every_complete_node_built_once(tmp_path):
     assert [ref(*r) for r in t.roots()] == ["0+32", "32+4", "36+1"]
 
 
+# Claims C12
 def test_short_messages_fit_without_a_call(tmp_path):
     comp = Fake()
     with Tree(tmp_path, write=True) as t:
@@ -98,6 +100,7 @@ def test_short_messages_fit_without_a_call(tmp_path):
         assert t.nodes[(0, 0)]["text"].startswith("user: m0 ")
 
 
+# Claims C11
 def test_ref_parsing():
     assert parse_ref("8+4") == (2, 2)
     assert parse_ref("5+1") == (0, 5)
@@ -108,6 +111,7 @@ def test_ref_parsing():
 # view
 
 
+# Claims C25 C26
 @pytest.mark.parametrize("budget", [3000, 8000, 20000, 60000])
 def test_view_strictly_under_budget_and_covers_the_stream(tmp_path, budget):
     store_with(tmp_path, 300)
@@ -126,6 +130,7 @@ def test_view_strictly_under_budget_and_covers_the_stream(tmp_path, budget):
     assert refs[0][0] >= refs[-1][0]  # detail fades with age
 
 
+# Claims C27
 def test_view_fades_older_lines_more(tmp_path):
     store_with(tmp_path, 512)
     text, _ = view(Tree(tmp_path), 20000)
@@ -136,6 +141,7 @@ def test_view_fades_older_lines_more(tmp_path):
     assert sum(levels[:half]) / half > sum(levels[half:]) / (len(levels) - half)
 
 
+# Claims C28
 def test_view_prefix_stays_stable_between_merges(tmp_path):
     with Tree(tmp_path, write=True) as t:
         t.ingest(msgs(200))
@@ -153,6 +159,7 @@ def test_view_prefix_stays_stable_between_merges(tmp_path):
     assert v2.startswith(v1) and len(v2.splitlines()) == len(v1.splitlines()) + 4
 
 
+# Claims C27
 def test_view_merges_to_half_when_over(tmp_path):
     with Tree(tmp_path, write=True) as t:
         t.ingest(msgs(400))
@@ -162,6 +169,7 @@ def test_view_merges_to_half_when_over(tmp_path):
         assert size <= 10000 and parts[-1] == (0, 399)
 
 
+# Claims C30 C47
 def test_view_never_writes_and_reads_a_read_only_store(tmp_path):
     store_with(tmp_path, 50)
     d = tmp_path / "main"
@@ -179,6 +187,7 @@ def test_view_never_writes_and_reads_a_read_only_store(tmp_path):
     assert {p.name: p.stat().st_mtime_ns for p in d.iterdir()} == before
 
 
+# Claims C29 C30
 def test_view_with_unbuilt_nodes_still_under_budget(tmp_path):
     with Tree(tmp_path, write=True) as t:
         t.ingest(msgs(300))  # nothing built: every line is a clipped fallback
@@ -189,6 +198,7 @@ def test_view_with_unbuilt_nodes_still_under_budget(tmp_path):
 # zoom
 
 
+# Claims C31
 def test_zoom_round_trips_to_verbatim_text(tmp_path):
     store_with(tmp_path, 37)
     t = Tree(tmp_path)
@@ -207,6 +217,7 @@ def test_zoom_round_trips_to_verbatim_text(tmp_path):
     assert zoom(t, ref(l, i)).endswith(t.messages[target]["text"] + "\n")
 
 
+# Claims C31
 def test_zoom_bad_ref_names_the_roots(tmp_path):
     store_with(tmp_path, 5)
     with pytest.raises(LookupError, match=r"roots: 0\+4, 4\+1"):
@@ -216,6 +227,7 @@ def test_zoom_bad_ref_names_the_roots(tmp_path):
 # crash safety
 
 
+# Claims C22 C23
 def test_crash_mid_build_resumes_with_no_line_written_twice(tmp_path):
     clean = tmp_path / "clean"
     store_with(clean, 64)
@@ -235,6 +247,7 @@ def test_crash_mid_build_resumes_with_no_line_written_twice(tmp_path):
     assert {k: r["text"] for k, r in Tree(crashed).nodes.items()} == {k: r["text"] for k, r in Tree(clean).nodes.items()}
 
 
+# Claims C7 C8
 def test_ingest_twice_adds_nothing(tmp_path):
     with Tree(tmp_path, write=True) as t:
         assert t.ingest(msgs(10)) == 10
@@ -242,11 +255,13 @@ def test_ingest_twice_adds_nothing(tmp_path):
     assert len((tmp_path / "main" / "messages.jsonl").read_text().splitlines()) == 12
 
 
+# Claims C46
 def test_second_writer_is_refused(tmp_path):
     with Tree(tmp_path, write=True), pytest.raises(Busy):
         Tree(tmp_path, write=True)
 
 
+# Claims C24
 def test_lost_index_is_rebuilt_from_the_logs(tmp_path):
     store_with(tmp_path, 20)
     (tmp_path / "main" / "index.json").unlink()
@@ -258,6 +273,7 @@ def test_lost_index_is_rebuilt_from_the_logs(tmp_path):
 # compactor rules
 
 
+# Claims C17
 def test_unreachable_compactor_delays_then_clips(tmp_path):
     with Tree(tmp_path, write=True) as t:
         t.ingest(msgs(4))
@@ -270,6 +286,7 @@ def test_unreachable_compactor_delays_then_clips(tmp_path):
         assert t.nodes[(0, 1)]["text"].startswith("agent: m1 ")
 
 
+# Claims C15
 def test_refusal_keeps_the_clipped_source(tmp_path):
     with Tree(tmp_path, write=True) as t:
         t.ingest(msgs(4))
@@ -277,6 +294,7 @@ def test_refusal_keeps_the_clipped_source(tmp_path):
         assert t.nodes[(0, 1)]["how"] == "clip"
 
 
+# Claims C16
 def test_too_long_line_is_asked_again_then_fits(tmp_path):
     with Tree(tmp_path, write=True) as t:
         t.ingest(msgs(4))
@@ -284,6 +302,7 @@ def test_too_long_line_is_asked_again_then_fits(tmp_path):
         assert t.nodes[(0, 1)]["how"] == "model" and nbytes(t.nodes[(0, 1)]["text"]) <= NODE
 
 
+# Claims C20
 def test_max_calls_stops_and_the_next_build_goes_on(tmp_path):
     with Tree(tmp_path, write=True) as t:
         t.ingest(msgs(90))
@@ -293,6 +312,7 @@ def test_max_calls_stops_and_the_next_build_goes_on(tmp_path):
         assert not t.ready()
 
 
+# Claims C20
 def test_parallel_jobs_build_the_same_tree(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     store_with(a, 70)
@@ -304,6 +324,7 @@ def test_parallel_jobs_build_the_same_tree(tmp_path):
     assert max(Counter(nodes_log(b)).values()) == 1
 
 
+# Claims C17
 def test_one_batch_down_of_several_keeps_the_others(tmp_path):
     class Half(Fake):
         def summarize_batch(self, items, context):
@@ -317,12 +338,14 @@ def test_one_batch_down_of_several_keeps_the_others(tmp_path):
         assert rep.stopped and (0, 1) not in t.nodes and (0, 7) in t.nodes and t.index["attempts"]["0,1"] == 1
 
 
+# Claims C20
 def test_clip_compactor_needs_no_model(tmp_path):
     store_with(tmp_path, 16, ClipCompactor())
     t = Tree(tmp_path)
     assert len(t.nodes) == 31 and all(nbytes(r["text"]) <= NODE for r in t.nodes.values())
 
 
+# Claims C13
 def test_command_compactor_protocol(tmp_path):
     script = tmp_path / "model.py"
     script.write_text("import sys, json, re\np = sys.stdin.read()\nn = len(re.findall(r'<item \\d+ ref=', p))\n"
@@ -339,6 +362,7 @@ def test_command_compactor_protocol(tmp_path):
 # scopes
 
 
+# Claims C2 C3
 def test_scopes_never_share_a_tree(tmp_path):
     rows = list(JsonlAdapter(FIX.open()).messages())
     for scope, ms in by_scope(rows, None).items():
@@ -356,6 +380,7 @@ def test_scopes_never_share_a_tree(tmp_path):
     assert by_scope(rows, {"shared"}).keys() == {"shared"}
 
 
+# Claims C5
 def test_bad_scope_name_refused(tmp_path):
     with pytest.raises(ValueError):
         Tree(tmp_path, "../x")
@@ -364,6 +389,7 @@ def test_bad_scope_name_refused(tmp_path):
 # CLI end to end
 
 
+# Claims C42 C44
 def test_cli_end_to_end(tmp_path, capsys):
     s = str(tmp_path)
     assert cli(["ingest", "--store", s, "--from", str(FIX), "--scopes", "main"]) == 0
@@ -382,6 +408,7 @@ def test_cli_end_to_end(tmp_path, capsys):
     assert cli(["zoom", "--store", s, "7+2"]) == 1
 
 
+# Claims C46
 def test_cli_busy_exits_75(tmp_path):
     with Tree(tmp_path, write=True):
         r = subprocess.run([sys.executable, "-m", "continuity.cli", "build", "--store", str(tmp_path)],
@@ -392,6 +419,7 @@ def test_cli_busy_exits_75(tmp_path):
 # build order, exact flags, long leaves, search words
 
 
+# Claims C18 C19
 def test_calls_go_to_the_oldest_ending_node_first(tmp_path):
     """C21: free fits are written as soon as ready; calls are spent in (last message, level) order."""
     with Tree(tmp_path, write=True) as t:
@@ -404,6 +432,7 @@ def test_calls_go_to_the_oldest_ending_node_first(tmp_path):
         assert all(span(*p)[1] >= span(0, 1)[1] for p in never)
 
 
+# Claims C42
 def test_flags_are_never_abbreviated(tmp_path, capsys):
     """C40: abbreviated flags (`--scop`, `--budg`) are always an error, never silently resolved."""
     src = tmp_path / "m.jsonl"
@@ -419,6 +448,7 @@ def test_flags_are_never_abbreviated(tmp_path, capsys):
     assert e.value.code == 2
 
 
+# Claims C21
 def test_a_long_leaf_reads_its_head_and_its_tail(tmp_path):
     """U1: a message over LEAF_INPUT gives the compactor its start and its end, with the cut named."""
     from continuity.build import leaf_input
@@ -431,6 +461,7 @@ def test_a_long_leaf_reads_its_head_and_its_tail(tmp_path):
     assert nbytes(inp) < 8300
 
 
+# Claims C32 C33
 def test_search_finds_negations_and_non_ascii_words(tmp_path):
     """U2: words are Unicode letters and digits; not, no and yes are words."""
     rows = [{"id": "u#0", "at": "2026-11-20T08:00:00+00:00", "who": "user", "text": "not that one, the café in 東京"},
@@ -454,6 +485,7 @@ def _levels(tree: Tree, text: str) -> list[int]:
     return out
 
 
+# Claims C29 C30
 def test_a_partly_built_tree_still_fades_oldest_first(tmp_path):
     """C33 (engine recheck): with older nodes waiting on the compactor and newer ones built as free fits, the view
     and the saved view still merge the oldest first; no newer line sits at a higher level than an older one."""
@@ -489,6 +521,7 @@ def _withhold_env(monkeypatch):
     monkeypatch.setenv("CONTINUITY_WITHHOLD_PATTERNS", "\\bacme\\b\n\\bglobex\\b")
 
 
+# Claims C35 C43 C45
 def test_shared_scope_dry_run_fixture_writes_nothing_and_counts_accurately(tmp_path, capsys):
     store = tmp_path / "mem"
     rc = cli(["ingest", "--store", str(store), "--from", str(SHARED_FIX), "--scope", "shared", "--withhold-client", "--dry-run"])
@@ -508,6 +541,7 @@ def test_shared_scope_dry_run_fixture_writes_nothing_and_counts_accurately(tmp_p
     assert not store.exists()
 
 
+# Claims C35 C36 C37
 def test_shared_scope_ingest_strict_client_withhold_and_zero_personal_leak(tmp_path, capsys):
     import re
 
@@ -550,6 +584,7 @@ def test_shared_scope_ingest_strict_client_withhold_and_zero_personal_leak(tmp_p
     assert out2["skipped_duplicate"] == {"shared": 5}
 
 
+# Claims C34 C37
 def test_shared_adapter_directory_source_and_invalid_marker(tmp_path):
     from continuity.adapter import SharedLogAdapter
 
@@ -572,6 +607,7 @@ def test_shared_adapter_directory_source_and_invalid_marker(tmp_path):
         SharedLogAdapter(log_dir, scope="shared", withhold_pattern=CLIENTS, withhold_marker="Acme withheld")
 
 
+# Claims C38 C43
 def test_withhold_works_with_scopes_and_default_ingest(tmp_path, capsys):
     """--withhold / --withhold-client work with --scopes and default ingest too."""
     import re
@@ -609,6 +645,7 @@ def test_withhold_works_with_scopes_and_default_ingest(tmp_path, capsys):
     assert out2["withheld_messages"] == 1
 
 
+# Claims C39 C40 C41
 def test_captures_dedup_client_filter_bounds_and_mark_reviewed(tmp_path, capsys):
     import fcntl
 
@@ -685,6 +722,7 @@ def test_captures_dedup_client_filter_bounds_and_mark_reviewed(tmp_path, capsys)
     assert final["marked_count"] == 1 and final["remaining"] == 0
 
 
+# Claims C36
 def test_withhold_client_needs_configured_patterns_and_fails_closed(tmp_path, capsys, monkeypatch):
     """No client names ship in the package: --withhold-client with nothing configured refuses and writes nothing."""
     monkeypatch.delenv("CONTINUITY_WITHHOLD_PATTERNS")
@@ -694,6 +732,7 @@ def test_withhold_client_needs_configured_patterns_and_fails_closed(tmp_path, ca
     assert not store.exists()
 
 
+# Claims C37
 def test_withhold_patterns_combine_case_insensitively(tmp_path, capsys, monkeypatch):
     """CLI --withhold patterns add to the configured ones; each is matched case-insensitively."""
     from continuity.adapter import configured_withhold, withhold_pattern
@@ -712,6 +751,7 @@ def test_withhold_patterns_combine_case_insensitively(tmp_path, capsys, monkeypa
     assert json.loads(capsys.readouterr().out)["withheld_messages"] == 2
 
 
+# Claims C40
 def test_captures_filter_nothing_without_configured_patterns(tmp_path, capsys, monkeypatch):
     from continuity.captures import QUEUE_FILE
 
@@ -725,6 +765,7 @@ def test_captures_filter_nothing_without_configured_patterns(tmp_path, capsys, m
     assert res["filtered_client"] == 0 and [it["ref"] for it in res["items"]] == ["0+2"]
 
 
+# Claims C37 C38
 def test_withhold_counts_only_taken_scopes_and_api_strings_ignore_case(tmp_path, capsys):
     """C40: --scopes filters before withholding, so excluded scopes never inflate the counts; a pattern given to the
     Python API as a string matches case-insensitively, as on the command line."""
@@ -752,6 +793,7 @@ def test_withhold_counts_only_taken_scopes_and_api_strings_ignore_case(tmp_path,
     assert list_captures(tmp_path / "q", withhold_pattern="acme")["filtered_client"] == 1
 
 
+# Claims C16
 def test_overlong_answer_is_cut_when_the_retry_is_spent_or_still_long(tmp_path):
     """C15: an answer over 512 bytes is asked again once; still long, or with no call left, it is cut (how: cut)."""
     with Tree(tmp_path / "a", write=True) as t:
@@ -766,6 +808,7 @@ def test_overlong_answer_is_cut_when_the_retry_is_spent_or_still_long(tmp_path):
         assert rep.calls == 1 and t.nodes[(0, 1)]["how"] == "cut"
 
 
+# Claims C41
 def test_mark_reviewed_survives_a_torn_ledger_tail(tmp_path):
     """U2: a torn last line in capture-reviewed.jsonl must not swallow the next review record."""
     from continuity.captures import QUEUE_FILE, REVIEWED_FILE, list_captures, mark_reviewed

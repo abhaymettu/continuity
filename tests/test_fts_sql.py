@@ -48,6 +48,7 @@ def snapshot(d: Path) -> dict[str, str]:
 # index shape and sync
 
 
+# Claims C4 C49 C51 C52
 def test_index_mirrors_the_log_with_locators_utc_and_sessions(tmp_path):
     """Design 12: one row per message, seq = i, locator seq+1, utc normalized; the sessions view aggregates threads."""
     corpus(tmp_path)
@@ -65,12 +66,14 @@ def test_index_mirrors_the_log_with_locators_utc_and_sessions(tmp_path):
     assert [r["text"] for r in rows] == [m["text"] for m in log] and not cut
 
 
+# Claims C6 C49
 def test_utc_orders_mixed_offsets():
     assert index.utc("2026-12-01T10:00:00+02:00") == "2026-12-01T08:00:00.000Z"
     assert index.utc("2026-12-01T08:00:00") == "2026-12-01T08:00:00.000Z"
     assert index.utc("2026-12-01T08:00:00.123456Z") == "2026-12-01T08:00:00.123Z"
 
 
+# Claims C53
 def test_refresh_appends_only_new_lines_and_skips_a_torn_tail(tmp_path):
     """Design 12: incremental sync by byte offset; a torn last line is not indexed until it is whole."""
     corpus(tmp_path)
@@ -90,6 +93,7 @@ def test_refresh_appends_only_new_lines_and_skips_a_torn_tail(tmp_path):
     assert index.query(index.open_index(tmp_path), "SELECT id FROM messages WHERE seq = 7")["rows"] == [["main#8"]]
 
 
+# Claims C52 C54
 @pytest.mark.parametrize("damage", ["deleted", "garbage", "schema", "replaced", "shorter", "rewritten"])
 def test_index_rebuilds_when_missing_corrupt_or_mismatched(tmp_path, damage):
     """Design 12: a missing, unreadable, other-schema, or log-mismatched index is rebuilt whole and renamed into place."""
@@ -124,6 +128,7 @@ def test_index_rebuilds_when_missing_corrupt_or_mismatched(tmp_path, damage):
         assert index.fts(index.open_index(tmp_path), "different")[0]["seq"] == 5
 
 
+# Claims C53
 def test_a_log_with_a_wrong_i_is_refused_not_indexed(tmp_path):
     d = tmp_path / "main"
     d.mkdir()
@@ -136,6 +141,7 @@ def test_a_log_with_a_wrong_i_is_refused_not_indexed(tmp_path):
 # readers
 
 
+# Claims C32 C50 C60
 def test_fts_ranks_by_bm25_with_snippets_thread_filter_and_zoomable_refs(tmp_path):
     """Design 13: words OR-ed as phrases in the text column, bm25 order, [hit] snippets, refs that zoom to the message."""
     corpus(tmp_path)
@@ -154,6 +160,7 @@ def test_fts_ranks_by_bm25_with_snippets_thread_filter_and_zoomable_refs(tmp_pat
     assert search(Tree(tmp_path), "parser")[0]["ref"] == "3+1"  # L1 search unchanged
 
 
+# Claims C51 C59
 def test_sessions_filter_by_window_with_offsets(tmp_path):
     """Design 13: overlap window on UTC bounds; a time without an offset is UTC."""
     base = datetime(2026, 12, 1, tzinfo=UTC)
@@ -170,6 +177,7 @@ def test_sessions_filter_by_window_with_offsets(tmp_path):
     assert names(limit=1) == [None]
 
 
+# Claims C61 C63 C70
 def test_row_caps_default_and_clamp(tmp_path):
     """Design 13: --limit defaults to 100, is clamped to 1..500, and a cut is reported."""
     ingest(tmp_path, [msg(k, f"row {k}") for k in range(620)])
@@ -227,6 +235,7 @@ ATTACKS = [
 ]
 
 
+# Claims C64 C65 C66 C67 C68
 @pytest.mark.parametrize("sql", ATTACKS)
 def test_query_refuses_writes_attach_pragma_and_unsafe_functions(tmp_path, monkeypatch, sql):
     """Design 14: authorizer allowlist, one statement, length limit; the store is byte-identical afterwards."""
@@ -242,6 +251,7 @@ def test_query_refuses_writes_attach_pragma_and_unsafe_functions(tmp_path, monke
     assert not list(tmp_path.glob("*.sqlite"))
 
 
+# Claims C62 C65
 def test_query_allows_reads_ctes_windows_fts5_and_schema(tmp_path):
     corpus(tmp_path)
     conn = index.open_index(tmp_path)
@@ -258,6 +268,7 @@ def test_query_allows_reads_ctes_windows_fts5_and_schema(tmp_path):
     assert q("SELECT json_extract('{\"a\": 2}', '$.a'), date('2026-12-03T10:00:00Z'), upper('x')") == [[2, "2026-12-03", "X"]]
 
 
+# Claims C69
 def test_runaway_query_stops_at_the_timeout(tmp_path):
     """Design 14: a progress handler interrupts a statement after 2.0 s."""
     corpus(tmp_path)
@@ -269,6 +280,7 @@ def test_runaway_query_stops_at_the_timeout(tmp_path):
     assert index.query(conn, "SELECT count(*) FROM messages")["rows"] == [[6]]  # the connection still works
 
 
+# Claims C72
 def test_a_scope_query_never_sees_another_scope(tmp_path):
     """Design 14: each scope has its own file; attaching is impossible."""
     ingest(tmp_path, [msg(0, "main secret plan", scope="main")], "main")
@@ -285,6 +297,7 @@ def test_a_scope_query_never_sees_another_scope(tmp_path):
 # read-only guarantees
 
 
+# Claims C58
 def test_l1_readers_never_create_or_open_the_index(tmp_path):
     """Design 13: view, zoom, search and stats leave no index behind."""
     corpus(tmp_path)
@@ -296,6 +309,7 @@ def test_l1_readers_never_create_or_open_the_index(tmp_path):
     assert not (tmp_path / "main" / "index.sqlite").exists()
 
 
+# Claims C57
 def test_read_only_flag_never_writes_and_reads_a_stale_index_in_memory(tmp_path, capsys):
     """Design 13: --read-only uses a matching on-disk index, else a private in-memory one; the store is unchanged."""
     corpus(tmp_path)
@@ -313,6 +327,7 @@ def test_read_only_flag_never_writes_and_reads_a_stale_index_in_memory(tmp_path,
     assert "in-memory" not in capsys.readouterr().err and snapshot(tmp_path / "main") == before
 
 
+# Claims C56 C57
 def test_a_read_only_store_is_queried_without_any_write(tmp_path, capsys):
     """Design 13: an unwritable scope directory is read; no file is created or changed."""
     corpus(tmp_path)
@@ -338,6 +353,7 @@ def test_a_read_only_store_is_queried_without_any_write(tmp_path, capsys):
     assert {p.name: p.stat().st_mtime_ns for p in d.iterdir()} == before
 
 
+# Claims C58
 def test_a_missing_scope_reads_empty_and_creates_nothing(tmp_path):
     conn = index.open_index(tmp_path, "nobody")
     assert index.query(conn, "SELECT count(*) FROM messages")["rows"] == [[0]]
@@ -347,6 +363,7 @@ def test_a_missing_scope_reads_empty_and_creates_nothing(tmp_path):
 # CLI
 
 
+# Claims C42 C48 C55 C56 C61 C62 C71
 def test_cli_l2_end_to_end(tmp_path, capsys):
     """Design 11: ingest keeps the index current; index, sessions, fts, read and query print text or JSON."""
     s = str(tmp_path)
@@ -372,6 +389,7 @@ def test_cli_l2_end_to_end(tmp_path, capsys):
         cli(["fts", "--store", s, "x", "--read-on"])
 
 
+# Claims C48
 def test_ingest_survives_an_index_failure(tmp_path, capsys, monkeypatch):
     """Design 11: the index is a cache; a failed refresh is noted and the ingest still succeeds."""
     def boom(*_a, **_k):
@@ -382,3 +400,43 @@ def test_ingest_survives_an_index_failure(tmp_path, capsys, monkeypatch):
     assert json.loads(out.out) == {"added": {"main": 45}} and "not refreshed" in out.err
     monkeypatch.undo()
     assert index.fts(index.open_index(tmp_path), "quota")  # the next reader rebuilds it
+
+
+# Claims C1
+def test_runtime_is_standard_library_only():
+    """No runtime dependency is declared and every import in the package is the standard library or the package."""
+    import ast
+    import sys
+    import tomllib
+    root = Path(__file__).resolve().parents[1]
+    assert tomllib.loads((root / "pyproject.toml").read_text())["project"]["dependencies"] == []
+    bad = []
+    for f in (root / "src" / "continuity").glob("*.py"):
+        for node in ast.walk(ast.parse(f.read_text())):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else []
+            bad += [f"{f.name}: {n}" for n in names if n.split(".")[0] not in sys.stdlib_module_names | {"__future__"}]
+    assert not bad, bad
+
+
+# Claims C52 C56 C64
+def test_index_meta_and_the_reader_connection_is_read_only_twice(tmp_path):
+    """user_version and meta hold the log's identity; past the authorizer, the connection itself refuses writes."""
+    corpus(tmp_path)
+    index.refresh(tmp_path)
+    raw = sqlite3.connect(tmp_path / "main" / "index.sqlite")
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == index.SCHEMA
+    meta = dict(raw.execute("SELECT key, value FROM meta").fetchall())
+    raw.close()
+    log = tmp_path / "main" / "messages.jsonl"
+    st, last = log.stat(), log.read_bytes().splitlines(keepends=True)[-1]
+    assert (meta["dev"], meta["inode"], meta["offset"], meta["rows"]) == (st.st_dev, st.st_ino, st.st_size, 6)
+    assert meta["tail_sha"] == hashlib.sha256(last).hexdigest()
+    conn = index.open_index(tmp_path)
+    conn.set_authorizer(None)  # strip the first guard: query_only and mode=ro still refuse
+    assert conn.execute("PRAGMA query_only").fetchone()[0] == 1
+    with pytest.raises(sqlite3.OperationalError, match="readonly|read-only"):
+        conn.execute("DELETE FROM messages")
+    conn.execute("PRAGMA query_only = OFF")
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        conn.execute("DELETE FROM messages")

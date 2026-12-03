@@ -33,6 +33,7 @@ def call(mid: int, name: str, args: dict) -> dict:
     return {"jsonrpc": "2.0", "id": mid, "method": "tools/call", "params": {"name": name, "arguments": args}}
 
 
+# Claims C73 C75 C78
 def test_stdio_handshake_and_all_six_tools(tmp_path):
     """Design 15: initialize, initialized notification (no reply), tools/list, every tool, over a real stdio process."""
     store(tmp_path)
@@ -69,6 +70,7 @@ def test_stdio_handshake_and_all_six_tools(tmp_path):
     assert by[9]["result"] == {}
 
 
+# Claims C76 C77
 def test_errors_are_json_rpc_codes_or_tool_errors_and_the_server_goes_on(tmp_path):
     """Design 15: -32700 bad JSON, -32600 not a request, -32601 unknown method, -32602 bad arguments, isError for a refusal."""
     store(tmp_path)
@@ -103,6 +105,7 @@ def reply(s: Server, msg: dict) -> dict:
     return out
 
 
+# Claims C74 C75
 def test_protocol_version_echo_and_fallback(tmp_path):
     s = Server(str(tmp_path))
     for v in PROTOCOLS:
@@ -112,6 +115,7 @@ def test_protocol_version_echo_and_fallback(tmp_path):
     assert s.handle({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {}}) is None
 
 
+# Claims C79
 def test_read_only_server_writes_nothing(tmp_path):
     """Design 15: with --read-only the L2 tools build an in-memory index and the store is unchanged."""
     store(tmp_path)
@@ -124,6 +128,7 @@ def test_read_only_server_writes_nothing(tmp_path):
     assert {p.name: p.read_bytes() for p in d.iterdir()} == before and not (d / "index.sqlite").exists()
 
 
+# Claims C78
 def test_server_is_bound_to_one_scope(tmp_path):
     """Design 15: no tool takes a scope; a server for `shared` sees only shared rows."""
     store(tmp_path)
@@ -136,6 +141,7 @@ def test_server_is_bound_to_one_scope(tmp_path):
     assert reply(s, call(2, "sessions_query", {"sql": "SELECT 1", "scope": "main"}))["error"]["code"] == -32602
 
 
+# Claims C73
 def test_serve_loop_in_process_skips_blank_lines(tmp_path):
     out = io.StringIO()
     Server(str(tmp_path)).serve(io.StringIO('\n{"jsonrpc": "2.0", "id": 1, "method": "ping"}\n\n'), out)
