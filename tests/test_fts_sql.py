@@ -264,7 +264,10 @@ def test_query_allows_reads_ctes_windows_fts5_and_schema(tmp_path):
     assert q("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'who: agent' ORDER BY rowid") == [[1], [3], [5]]
     assert q("SELECT session, turn_count FROM sessions WHERE session = 'bench'") == [["bench", 1]]
     assert ["sessions"] in q("SELECT name FROM sqlite_schema WHERE type = 'view'")
-    assert q("SELECT length(printf('%.*c', 100000000, 'x'))") == [[None]]  # past the 16 MB value limit: NULL
+    try:  # past the 16 MB value limit: NULL or "too big", by SQLite build; never a 100 MB value
+        assert q("SELECT length(printf('%.*c', 100000000, 'x'))") == [[None]]
+    except index.QueryError as err:
+        assert "too big" in str(err)
     assert q("SELECT json_extract('{\"a\": 2}', '$.a'), date('2026-12-03T10:00:00Z'), upper('x')") == [[2, "2026-12-03", "X"]]
 
 
