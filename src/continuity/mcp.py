@@ -76,10 +76,12 @@ def _check(name: str, args: Any) -> dict:
     if extra or missing:
         raise BadParams(f"unknown {sorted(extra)}" if extra else f"missing {missing}")
     for k, v in args.items():
-        want = schema["properties"][k]["type"]
-        ok = isinstance(v, str) if want == "string" else isinstance(v, int) and not isinstance(v, bool)
+        prop = schema["properties"][k]
+        ok = isinstance(v, str) if prop["type"] == "string" else isinstance(v, int) and not isinstance(v, bool)
         if not ok:
-            raise BadParams(f"{k} must be a {want}")
+            raise BadParams(f"{k} must be a {prop['type']}")
+        if isinstance(v, int) and not prop.get("minimum", v) <= v <= prop.get("maximum", v):
+            raise BadParams(f"{k} must be within {prop.get('minimum')}..{prop.get('maximum')}")
     return args
 
 
@@ -89,7 +91,7 @@ class Server:
 
     def call(self, name: str, a: dict) -> str:
         if name == "memory_view":
-            return view(Tree(self.store, self.scope), max(256, a.get("budget", VIEW_BUDGET)))[0]
+            return view(Tree(self.store, self.scope), a.get("budget", VIEW_BUDGET))[0]
         if name == "memory_zoom":
             return read.zoom(Tree(self.store, self.scope), a["ref"])
         conn = index.open_index(self.store, self.scope, read_only=self.read_only)
@@ -128,7 +130,7 @@ class Server:
             if not isinstance(name, str) or name not in _PROPS:
                 return _error(mid, -32602, f"unknown tool {name!r}")
             try:
-                args = _check(name, params.get("arguments") or {})
+                args = _check(name, params.get("arguments", {}))
             except BadParams as err:
                 return _error(mid, -32602, f"{name}: {err}")
             try:

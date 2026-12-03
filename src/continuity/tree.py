@@ -17,7 +17,7 @@ NODE = 512
 TRIES = 3          # failed build rounds before a node is built from its clipped source
 LEAF_INPUT = 8000  # bytes of one message a leaf call reads: its first LEAF_HEAD and its last 3000, the cut named
 LEAF_HEAD = 5000
-SCOPE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+SCOPE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 
 
 class Busy(Exception):

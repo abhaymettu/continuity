@@ -147,3 +147,14 @@ def test_serve_loop_in_process_skips_blank_lines(tmp_path):
     Server(str(tmp_path)).serve(io.StringIO('\n{"jsonrpc": "2.0", "id": 1, "method": "ping"}\n\n'), out)
     assert [json.loads(x) for x in out.getvalue().splitlines()] == [{"jsonrpc": "2.0", "id": 1, "result": {}}]
     assert index.MAX_LIMIT == 500
+
+
+# Claims C76
+def test_non_object_arguments_and_out_of_range_numbers_are_bad_params(tmp_path):
+    s = Server(str(tmp_path))
+    for bad in ([], "", 0, False):
+        r = reply(s, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "sessions_list", "arguments": bad}})
+        assert r["error"]["code"] == -32602, bad
+    assert reply(s, call(2, "memory_view", {"budget": 50}))["error"]["code"] == -32602
+    assert reply(s, call(3, "sessions_list", {"limit": 0}))["error"]["code"] == -32602
+    assert reply(s, call(4, "sessions_list", {}))["result"]["isError"] is False

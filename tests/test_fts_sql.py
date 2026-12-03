@@ -440,3 +440,29 @@ def test_index_meta_and_the_reader_connection_is_read_only_twice(tmp_path):
     conn.execute("PRAGMA query_only = OFF")
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         conn.execute("DELETE FROM messages")
+
+
+# Claims C5
+def test_scope_names_with_a_trailing_newline_are_refused(tmp_path):
+    for bad in ("main\n", "a" * 32 + "\n"):
+        with pytest.raises(ValueError):
+            Tree(tmp_path, bad, write=True)
+        with pytest.raises(ValueError):
+            index.open_index(tmp_path, bad)
+    assert not list(tmp_path.iterdir())
+
+
+# Claims C57 C65
+def test_read_only_falls_back_when_the_index_cannot_be_opened_and_pragma_case_is_ignored(tmp_path):
+    corpus(tmp_path)
+    index.refresh(tmp_path)
+    db = tmp_path / "main" / "index.sqlite"
+    db.chmod(0)
+    try:
+        if os.access(db, os.R_OK):
+            pytest.skip("running as a user that ignores permissions")
+        assert index.fts(index.open_index(tmp_path, read_only=True), "parser")[0]["seq"] == 3
+    finally:
+        db.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    assert index._authorizer(19, "DATA_VERSION", None, "main", None) == sqlite3.SQLITE_OK
+    assert "json_each" not in index.FUNCTIONS and "json_tree" not in index.FUNCTIONS

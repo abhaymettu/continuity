@@ -58,7 +58,7 @@ acos acosh asin asinh atan atan2 atanh ceil ceiling cos cosh degrees exp floor l
 radians sin sinh sqrt tan tanh trunc
 row_number rank dense_rank percent_rank cume_dist ntile lag lead first_value last_value nth_value
 json json_array json_array_length json_extract json_group_array json_group_object json_object json_quote json_type
-json_valid json_each json_tree
+json_valid
 match bm25 snippet highlight
 """.split())
 
@@ -208,7 +208,7 @@ def _authorizer(action: int, a1: str | None, a2: str | None, db: str | None, _in
             return sqlite3.SQLITE_OK
     if action == sqlite3.SQLITE_FUNCTION and a2 and a2.lower() in FUNCTIONS:
         return sqlite3.SQLITE_OK
-    if action == sqlite3.SQLITE_PRAGMA and a1 == "data_version" and a2 is None:  # FTS5 reads it internally
+    if action == sqlite3.SQLITE_PRAGMA and (a1 or "").lower() == "data_version" and a2 is None:  # FTS5 reads it internally
         return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
 
@@ -260,10 +260,15 @@ def open_index(store: str | os.PathLike, scope: str = "main", read_only: bool = 
     if writable:
         refresh(store, scope)
     if path.exists():
-        conn = _connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-        if writable or _fresh(conn, log):  # just refreshed: a line appended since is simply not visible yet
-            return _lock_down(conn)
-        conn.close()
+        try:
+            conn = _connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        except sqlite3.Error:
+            if writable:
+                raise
+        else:
+            if writable or _fresh(conn, log):  # just refreshed: a line appended since is simply not visible yet
+                return _lock_down(conn)
+            conn.close()
     if d.is_dir() and log.exists():
         print(f"continuity: index of {d} is missing or behind its log; using an in-memory index", file=sys.stderr)
     conn = _connect(":memory:")
