@@ -1,13 +1,13 @@
 [project]
 name = "continuity"
-version = "0.1.0"
-description = "Lossless, age-fading memory of one long conversation for AI agents: a binary message tree with a budgeted view and zoom."
+version = "0.2.0"
+description = "Lossless memory of one long conversation for AI agents: an age-fading summary tree with zoom, plus SQLite FTS5 and read-only SQL over the raw log, with a stdio MCP server."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT AND Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "LICENSES/*"]
 authors = [{ name = "Abhay Mettu" }]
-keywords = ["agents", "llm", "memory", "context", "summarization"]
+keywords = ["agents", "llm", "memory", "context", "summarization", "fts5", "sqlite", "mcp"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",

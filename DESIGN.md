@@ -131,7 +131,8 @@ curated memory. A small Python package, standard library only, no model vendor, 
 14. **Query safety.** Every L2 statement, the readers' own included, runs on a connection that is read-only twice
     over (`mode=ro` and `query_only`, or `query_only` for the in-memory index) and has a `set_authorizer` allowlist:
     `SELECT`; `READ` of `messages`, `messages_fts` and its shadow tables `messages_fts_*`, `sessions`,
-    `sqlite_schema`/`sqlite_master` in the `main` database only (so `meta` is not readable); `FUNCTION` for a fixed
+    `sqlite_schema`/`sqlite_master` in the `main` database only (so `meta` is not readable), and a common table
+    expression's own rows; `FUNCTION` for a fixed
     list of pure core functions (aggregates, window functions, string, math, date and JSON functions, and FTS5's
     `match`, `bm25`, `snippet`, `highlight`); `RECURSIVE` (a recursive CTE is bounded by the timeout); and the one
     pragma FTS5 reads internally, `data_version`, without a value. Everything else is denied, among them `INSERT`,

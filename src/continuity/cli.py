@@ -7,9 +7,17 @@
   continuity search   --store DIR [--scope S] QUERY [--k 8] [--json]
   continuity stats    --store DIR [--scope S] [--json]
   continuity captures --store DIR [--limit 20] [--max-bytes 6000] [--all] [--json] [--mark-reviewed REF_OR_ID ...] [--mark-all-reviewed] [--by WHO] [--no-client-filter]
+  continuity index    --store DIR [--scope S] [--rebuild]
+  continuity sessions --store DIR [--scope S] [--since ISO] [--until ISO] [--limit 100] [--read-only] [--json]
+  continuity fts      --store DIR [--scope S] QUERY [--thread ID] [--limit 8] [--read-only] [--json]
+  continuity read     --store DIR [--scope S] --from-seq A --to-seq B [--thread ID] [--read-only] [--json]
+  continuity query    --store DIR [--scope S] "SELECT ..." [--limit 100] [--read-only] [--json]
+  continuity mcp      --store DIR [--scope S] [--read-only]
 
 build without --cmd clips every node that does not fit (no model). With --cmd, the command gets the prompt on stdin
-and prints the model's reply. Exit 75: another writer holds the lock. Readers and --dry-run never write.
+and prints the model's reply. Exit 75: another writer holds the lock. Readers and --dry-run never write the logs.
+sessions, fts, read, query and mcp read a derived SQLite FTS5 index (index.sqlite per scope) through read-only SQL;
+they refresh it first when the scope is writable, and with --read-only (or a read-only store) never write at all.
 
 CONTINUITY_WITHHOLD_PATTERNS (one regex per line, case-insensitive) is the withhold list that --withhold-client
 applies on ingest and `captures` applies by default. --withhold-client with nothing configured refuses.
@@ -18,10 +26,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from datetime import UTC, datetime
 
-from . import read
+from . import index, mcp, read
 from .adapter import (
     WITHHOLD_ENV,
     JsonlAdapter,
@@ -35,7 +44,7 @@ from .adapter import (
 from .build import build
 from .captures import format_captures, list_captures, mark_reviewed
 from .compactor import ClipCompactor, CommandCompactor, Compactor
-from .tree import Busy, Tree, parse_at
+from .tree import Busy, Tree, parse_at, stamp
 from .view import update, view
 
 DEFAULT_BUDGET = 96_000
@@ -98,7 +107,92 @@ def parser() -> argparse.ArgumentParser:
                             help="mark one or more captures reviewed by ref or id")
     mark_group.add_argument("--mark-all-reviewed", action="store_true", help="mark all unreviewed captures reviewed")
     p.add_argument("--by", default="agent", help="reviewer tag recorded in capture-reviewed.jsonl")
+    p = sub.add_parser("index", allow_abbrev=False, help="build or refresh the derived SQLite FTS5 index")
+    _store_args(p)
+    p.add_argument("--rebuild", action="store_true", help="rebuild it whole")
+    ro = "never write the store: use a matching on-disk index or an in-memory one"
+    p = sub.add_parser("sessions", allow_abbrev=False, help="sessions (threads) with turn counts and seq bounds")
+    _store_args(p)
+    p.add_argument("--since")
+    p.add_argument("--until")
+    p.add_argument("--limit", type=int, default=index.DEFAULT_LIMIT)
+    p.add_argument("--read-only", action="store_true", help=ro)
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("fts", allow_abbrev=False, help="FTS5 bm25 search over verbatim messages, with snippets")
+    _store_args(p)
+    p.add_argument("query")
+    p.add_argument("--thread")
+    p.add_argument("--limit", type=int, default=8)
+    p.add_argument("--read-only", action="store_true", help=ro)
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("read", allow_abbrev=False, help="verbatim messages in a seq range")
+    _store_args(p)
+    p.add_argument("--from-seq", type=int, required=True)
+    p.add_argument("--to-seq", type=int, required=True)
+    p.add_argument("--thread")
+    p.add_argument("--read-only", action="store_true", help=ro)
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("query", allow_abbrev=False, help="one read-only SQL statement over messages, messages_fts, sessions")
+    _store_args(p)
+    p.add_argument("sql")
+    p.add_argument("--limit", type=int, default=index.DEFAULT_LIMIT)
+    p.add_argument("--read-only", action="store_true", help=ro)
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("mcp", allow_abbrev=False, help="MCP server over stdio (JSON-RPC 2.0)")
+    _store_args(p)
+    p.add_argument("--read-only", action="store_true", help=ro)
     return ap
+
+
+def _refresh_after_ingest(store: str, added: dict[str, int]) -> None:
+    """Keep each touched scope's derived index current. The index is a cache: a failure is noted, never fatal."""
+    for scope, n in added.items():
+        if n:
+            try:
+                index.refresh(store, scope)
+            except (sqlite3.Error, OSError, ValueError) as err:
+                print(f"continuity: index of scope {scope} not refreshed ({err}); the next reader rebuilds it",
+                      file=sys.stderr)
+
+
+def _run_l2(a: argparse.Namespace) -> int:
+    if a.verb == "index":
+        print(json.dumps(index.refresh(a.store, a.scope, rebuild=a.rebuild)))
+        return 0
+    conn = index.open_index(a.store, a.scope, read_only=a.read_only)
+    try:
+        if a.verb == "sessions":
+            for s in index.sessions(conn, a.since, a.until, a.limit):
+                print(json.dumps(s, ensure_ascii=False) if a.json else
+                      f"{s['session'] or '-'}  {s['first_at'][:16]}..{s['last_at'][:16]}  {s['turn_count']} turns  "
+                      f"seq {s['first_seq']}..{s['last_seq']}  | {' '.join(s['preview'].split())[:100]}")
+        elif a.verb == "fts":
+            for h in index.fts(conn, a.query, a.thread, a.limit):
+                print(json.dumps(h, ensure_ascii=False) if a.json else
+                      f"{h['ref']} {h['at'][:16]} {h['who']} ({h['thread'] or '-'}): {' '.join(h['snippet'].split())}")
+        elif a.verb == "read":
+            rows, cut = index.read_range(conn, a.from_seq, a.to_seq, a.thread, index.MAX_LIMIT)
+            for m in rows:
+                if a.json:
+                    print(json.dumps(m, ensure_ascii=False))
+                else:
+                    sys.stdout.write(f"{m['seq']}+1 {stamp(m['at'])} {m['who']} [{m['id']}]:\n{m['text']}\n")
+            if cut:
+                print(f"continuity: cut at {index.MAX_LIMIT} messages; read on from seq {rows[-1]['seq'] + 1}",
+                      file=sys.stderr)
+        else:
+            res = index.query(conn, a.sql, a.limit)
+            if a.json:
+                print(json.dumps(res, ensure_ascii=False))
+            else:
+                print("\t".join(res["columns"]))
+                for r in res["rows"]:
+                    print("\t".join("" if v is None else " ".join(str(v).split()) for v in r))
+            if res["truncated"]:
+                print(f"continuity: cut at {index.clamp(a.limit)} rows", file=sys.stderr)
+    finally:
+        conn.close()
+    return 0
 
 
 def stats(tree: Tree) -> dict:
@@ -165,6 +259,7 @@ def _run_ingest(a: argparse.Namespace) -> int:
         for scope, msgs in sorted(groups.items()):
             with Tree(a.store, scope, write=True) as t:
                 added[scope] = t.ingest(msgs)
+        _refresh_after_ingest(a.store, added)
         out = {
             "added": added,
             "skipped_scope": rep.skipped_scope,
@@ -198,6 +293,7 @@ def _run_ingest(a: argparse.Namespace) -> int:
         for scope, msgs in sorted(groups.items()):
             with Tree(a.store, scope, write=True) as t:
                 added[scope] = t.ingest(msgs)
+        _refresh_after_ingest(a.store, added)
         print(json.dumps({
             "added": added,
             "skipped_thread": wrep.skipped_thread,
@@ -213,6 +309,7 @@ def _run_ingest(a: argparse.Namespace) -> int:
     for scope, msgs in sorted(groups.items()):
         with Tree(a.store, scope, write=True) as t:
             added[scope] = t.ingest(msgs)
+    _refresh_after_ingest(a.store, added)
     print(json.dumps({"added": added}))
     return 0
 
@@ -222,6 +319,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.verb == "ingest":
             return _run_ingest(a)
+        if a.verb == "mcp":
+            return mcp.main(a.store, a.scope, a.read_only)
+        if a.verb in ("index", "sessions", "fts", "read", "query"):
+            return _run_l2(a)
         if a.verb == "build":
             budgets = [int(x) for x in a.views.split(",") if x.strip()]
             comp: Compactor = CommandCompactor(a.cmd, a.timeout) if a.cmd else ClipCompactor()
@@ -281,7 +382,10 @@ def main(argv: list[str] | None = None) -> int:
     except read.NotFound as err:
         print(f"continuity: {err}", file=sys.stderr)
         return 1
-    except (ValueError, OSError) as err:
+    except index.QueryError as err:
+        print(f"continuity: query refused: {err}", file=sys.stderr)
+        return 1
+    except (ValueError, OSError, sqlite3.Error) as err:
         print(f"continuity: {type(err).__name__}: {err}", file=sys.stderr)
         return 1
     return 2

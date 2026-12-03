@@ -1,16 +1,23 @@
 # continuity
 
-Local memory of one long conversation for an AI agent that restarts. Every message is kept verbatim. A binary tree of
-one-line summaries sits over the messages, and a view of the whole conversation fits a fixed byte budget: recent
-messages at full resolution, older spans folded into broader lines. `zoom` opens any line back down to the verbatim
-turns.
+Local memory of one long conversation for an AI agent that restarts. Every message is kept verbatim in an
+append-only log. Two read layers sit over that log.
 
-Flat compaction rewrites history into one summary and discards the source. Here the source stays on disk and the
-summary is a tree, so resolution falls with age and every span can be reopened.
+- **L1, the tree.** A binary tree of one-line summaries, and a view of the whole conversation under a fixed byte
+  budget: recent messages at full resolution, older spans folded into broader lines. `zoom` opens any line back down
+  to the verbatim turns.
+- **L2, the index.** A derived SQLite FTS5 index of the same log, read through strictly read-only SQL: list
+  sessions, rank messages by bm25, read a turn range, or run any `SELECT`.
 
-The architecture is Victor Taelin's. The tree, the view's merge rule and the summary value order are ported from
-[uniichat](https://github.com/VictorTaelin/uniichat) (`Memory.ts`, `prompt.txt`). This package is that memory alone,
-in Python with no dependencies; the host brings its own model through `--cmd`.
+Flat compaction rewrites history into one summary and discards the source. Here the source stays on disk, the summary
+is a tree, and the raw log is searchable, so an agent can orient from the view and then go to the exact turn.
+
+The tree is Victor Taelin's. Its shape, the view's merge rule and the summary value order are ported from
+[uniichat](https://github.com/VictorTaelin/uniichat) (`Memory.ts`, `prompt.txt`). The index follows Arjun Kumar's
+[The Bitter Lesson for Agent Memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory) (Hatchery):
+give the agent its immutable raw log, FTS5 and SQL, and let it search at query time instead of encoding memory at
+ingest. In that article's terms, `messages.jsonl` is the event log and both layers here are scent indexes into it.
+Python standard library only; the host brings its own model through `--cmd`, and an MCP server ships in the box.
 
 ## Mechanism
 
@@ -28,6 +35,13 @@ in Python with no dependencies; the host brings its own model through `--cmd`.
       +-- zoom start+n      a line's two halves; n = 1 is the verbatim message
       +-- search QUERY      BM25 over verbatim text, hits as zoomable leaves
       +-- captures          host-written queue of durable decisions, deduped, with a review ledger
+      |
+      v
+ index.sqlite              derived, rebuilt at will: messages + messages_fts (FTS5) + sessions view
+      +-- sessions          threads with turn counts, UTC spans, seq bounds
+      +-- fts QUERY         bm25 over every message, snippets, zoomable refs
+      +-- read A..B         verbatim turns by seq
+      +-- query SQL         one read-only SELECT, authorizer allowlist, 2 s, at most 500 rows
 ```
 
 A view line is `start+n MM-DD HH:MM|text`: the span it covers, the time of its first message, its summary. When the
@@ -61,6 +75,11 @@ continuity zoom     --store mem 1024+64                  # a line's two halves
 continuity zoom     --store mem t1#7                     # a message whole, by id
 continuity search   --store mem "ship v2"
 continuity captures --store mem --limit 20
+
+continuity sessions --store mem --since 2026-12-01
+continuity fts      --store mem "ship v2" --limit 5   # 7+1 2026-12-02T09:30 user (t1): decided: [ship] [v2] on Thursday
+continuity read     --store mem --from-seq 7 --to-seq 12
+continuity query    --store mem "SELECT who, count(*) FROM messages GROUP BY who"
 ```
 
 `build` without `--cmd` clips each source that does not fit, with no model call. With `--cmd`, the command reads the
@@ -78,9 +97,51 @@ a node that fails 3 builds keeps its clipped source, so the memory never stalls 
 | `search` | top `--k` messages by BM25 | no |
 | `stats` | counts, roots, last build | no |
 | `captures` | unreviewed lines from `capture-queue.jsonl`; `--mark-reviewed REF` appends to the ledger | only `--mark-*` |
+| `index` | builds or refreshes `index.sqlite`; `--rebuild` from scratch | the index only |
+| `sessions` | threads with turn counts, UTC first and last time, seq bounds; `--since`, `--until` | the index only |
+| `fts` | top `--limit` messages by FTS5 bm25, with snippets and `seq+1` refs; `--thread ID` | the index only |
+| `read` | verbatim messages `--from-seq A --to-seq B`; `--thread ID` | the index only |
+| `query` | one read-only SQL statement over `messages`, `messages_fts`, `sessions` | the index only |
+| `mcp` | MCP server over stdio with six tools | the index only |
 
 Every flag is spelled whole. A second writer exits 75 at once. Readers take no lock, so another agent's store can be
-read in place.
+read in place. The L2 verbs refresh the derived index when the scope is writable; with `--read-only`, or on a store
+they cannot write, they write nothing and read a matching index or an in-memory one built from the log. `ingest`
+keeps the index current.
+
+`fts` and `search` answer the same question. `search` ranks over the L1 tree in memory with no index; `fts` uses
+FTS5, so it scales to long logs, returns snippets and filters by thread. Phrase, `NEAR`, prefix and column queries go
+through `query`:
+
+```sh
+continuity query --store mem "SELECT rowid, snippet(messages_fts, 0, '[', ']', '...', 12) FROM messages_fts
+                              WHERE messages_fts MATCH 'NEAR(dry run, 3)' ORDER BY bm25(messages_fts)"
+```
+
+## Read-only SQL
+
+`messages(seq, id, at, utc, who, text, thread, scope, locator)` holds one row per message, `seq` its place in the
+log and `locator` its zoomable leaf `seq+1`. `messages_fts` is FTS5 over `text`, `who` and `thread`.
+`sessions(session, first_at, last_at, turn_count, first_seq, last_seq, preview)` has one row per thread.
+
+A query runs on a connection opened read-only, with `query_only` on and a `set_authorizer` allowlist: `SELECT`,
+reads of those tables, and a fixed list of pure functions. Writes, `ATTACH`, `PRAGMA`, `VACUUM`, transactions and
+functions such as `load_extension` are refused. One statement per call, 2 seconds, `--limit` rows (default 100,
+at most 500). Each scope has its own index file and attaching is impossible, so `--scope shared` never sees another
+scope.
+
+## MCP
+
+`continuity mcp --store DIR [--scope S] [--read-only]` speaks the Model Context Protocol over stdio with no
+dependencies. Tools: `memory_view`, `memory_zoom` (L1), `sessions_list`, `sessions_search`, `sessions_read`,
+`sessions_query` (L2). One server serves one scope.
+
+```sh
+claude mcp add continuity -- continuity mcp --store ~/agent-memory --read-only     # Claude Code
+codex mcp add continuity -- continuity mcp --store ~/agent-memory --read-only      # Codex
+```
+
+Any other client: command `continuity`, args `["mcp", "--store", "/path/to/store", "--read-only"]`.
 
 ## Scopes and withholding
 
@@ -99,14 +160,18 @@ thread, title or author matches is skipped whole; a matching text becomes `[with
 - Between merges a new view equals the old one with lines appended.
 - `zoom` reaches the verbatim message from any root, one level at a time.
 - A build killed at any point and run again writes no node twice; a torn last line is cut off.
-- Readers never write.
+- L1 readers never write. L2 readers write only the derived index, and nothing with `--read-only`.
+- `index.sqlite` holds the log to its last complete line; a missing, corrupt or mismatched index is rebuilt and
+  swapped in whole.
+- No SQL statement reaching `query` or `sessions_query` can write, attach, change a pragma or run past 2 seconds.
+- A query in one scope sees only that scope.
 
 Each property above is pinned by a test in `tests/`.
 
 ## Files
 
 Per scope: `messages.jsonl` (verbatim), `nodes.jsonl` (one record per node, written once), `index.json` (saved views
-and retry counts, rebuilt when lost), `.lock`. Per store: `capture-queue.jsonl` (appended by the host) and
+and retry counts, rebuilt when lost), `.lock`, and the derived `index.sqlite` with `.index.lock`. Per store: `capture-queue.jsonl` (appended by the host) and
 `capture-reviewed.jsonl`. Design and invariants: [DESIGN.md](DESIGN.md).
 
 ## Development
