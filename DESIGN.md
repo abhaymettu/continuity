@@ -17,6 +17,10 @@ curated memory. A small Python package, standard library only, no model vendor, 
    skipped, so ingesting the same batch twice changes nothing. Records are append-only. Invisible characters that
    can smuggle text past a reader (Unicode tags, bidi controls, zero-width spaces and marks, word joiners, the BOM;
    not the joiners U+200C/U+200D) are removed from `text`, `who` and `thread` on ingest and from every node line.
+   Secrets are redacted from `text` on ingest (`redact.py`, pure regex, no entropy guess): provider keys (`sk-`,
+   `ghp_`, `github_pat_`, `xox?-`, `AKIA`/`ASIA`, Stripe, Google, GitLab), JWTs, `Bearer` tokens, `api_key`/`password`/
+   `*_token` assignments and PEM private-key blocks become `[REDACTED:secret]`, key names kept; git SHAs, UUIDs and
+   thread ids pass unchanged. `ingest` reports `redacted_secrets` when it is above zero.
 3. **Tree.** Node `(0, i)` is message `i` as one line of at most 512 bytes of UTF-8. Node `(l, i)` merges
    `(l-1, 2i)` and `(l-1, 2i+1)`; it exists once both children do. Its reference is `start+n` with
    `start = i * 2^l`, `n = 2^l`. A node's source is `who: text` (leaf) or its two children's lines (merge). A source

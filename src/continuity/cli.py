@@ -46,6 +46,7 @@ from .adapter import (
 from .build import build
 from .captures import format_captures, list_captures, mark_reviewed
 from .compactor import ClipCompactor, CommandCompactor, Compactor
+from .redact import redact_secrets
 from .tree import Busy, Tree, parse_at, stamp
 from .view import update, view
 
@@ -207,9 +208,10 @@ def stats(tree: Tree) -> dict:
             "roots": [f"{i << l}+{1 << l}" for l, i in tree.roots()], "attempts": len(tree.index.get("attempts", {}))}
 
 
-def _dry_run_counts(store: str, groups: dict[str, list[dict]]) -> tuple[dict[str, int], dict[str, int]]:
+def _dry_run_counts(store: str, groups: dict[str, list[dict]]) -> tuple[dict[str, int], dict[str, int], int]:
     would_add: dict[str, int] = {}
     skipped_dup: dict[str, int] = {}
+    redacted = 0
     for scope, msgs in sorted(groups.items()):
         t = Tree(store, scope, write=False)
         seen: set[str] = set()
@@ -225,9 +227,10 @@ def _dry_run_counts(store: str, groups: dict[str, list[dict]]) -> tuple[dict[str
                 continue
             seen.add(mid)
             add_n += 1
+            redacted += redact_secrets(text)[1]
         would_add[scope] = add_n
         skipped_dup[scope] = dup_n
-    return would_add, skipped_dup
+    return would_add, skipped_dup, redacted
 
 
 def _ingest_withhold(a: argparse.Namespace) -> re.Pattern[str] | None:
@@ -244,15 +247,19 @@ def _ingest_withhold(a: argparse.Namespace) -> re.Pattern[str] | None:
 def _emit_ingest(a: argparse.Namespace, groups: dict[str, list[dict]], extra: dict, head: dict | None = None) -> int:
     """Report what a dry run would add, or ingest each scope's messages and report what was added."""
     if a.dry_run:
-        would_add, skipped_dup = _dry_run_counts(a.store, groups)
+        would_add, skipped_dup, redacted = _dry_run_counts(a.store, groups)
         out = {"dry_run": True, **(head or {}), "would_add": would_add, "skipped_duplicate": skipped_dup, **extra}
     else:
         added: dict[str, int] = {}
+        redacted = 0
         for scope, msgs in sorted(groups.items()):
             with Tree(a.store, scope, write=True) as t:
                 added[scope] = t.ingest(msgs)
+                redacted += t.redacted
         _refresh_after_ingest(a.store, added)
         out = {"added": added, **extra}
+    if redacted:  # named only when it happened, so a clean ingest reports what it always did
+        out["redacted_secrets"] = redacted
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

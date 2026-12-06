@@ -72,6 +72,8 @@ A second writer exits 75 at once. Readers take no lock, so one agent can read an
 
 `--store DIR` holds one tree per scope at `DIR/<scope>/`, and scopes never merge, so no summary mixes two of them. `--scope shared` admits only records tagged `scope: "shared"` or `shared: true`. `--withhold REGEX` skips a record whose thread, title or author matches and replaces matching text with `[withheld: client text]`.
 
+Every ingest also replaces secrets in message text (provider API keys, JWTs, `Bearer` tokens, `password=`-style assignments, PEM private keys) with `[REDACTED:secret]` before anything is written; git SHAs, UUIDs and ordinary prose pass unchanged.
+
 ## Guarantees
 
 | Layer | Guarantee |

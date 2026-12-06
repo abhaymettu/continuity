@@ -13,6 +13,8 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .redact import HIDDEN, redact_secrets
+
 NODE = 512
 TRIES = 3          # failed build rounds before a node is built from its clipped source
 LEAF_INPUT = 8000  # bytes of one message a leaf call reads: its first LEAF_HEAD and its last 3000, the cut named
@@ -20,7 +22,7 @@ LEAF_HEAD = 5000
 SCOPE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 # Invisible characters that can smuggle text past a reader: Unicode tags, bidi controls, zero-width spaces and marks,
 # word joiners and invisible operators, the byte-order mark. Joiners (U+200C, U+200D) stay: scripts and emoji need them.
-HIDDEN = re.compile("[\U000E0000-\U000E007F\u202A-\u202E\u2066-\u2069\u200B\u200E\u200F\u2060-\u2064\uFEFF]")
+# HIDDEN lives in redact.py, which drops them before it looks for secrets.
 
 
 class Busy(Exception):
@@ -104,6 +106,7 @@ class Tree:
         self.scope = scope
         self.write = write
         self._lock = None
+        self.redacted = 0  # secret spans this Tree's ingest replaced
         if write:
             self.dir.mkdir(parents=True, exist_ok=True)
             self._lock = open(self.dir / ".lock", "a")
@@ -185,7 +188,7 @@ class Tree:
         return len(self.messages)
 
     def ingest(self, msgs: Iterable[dict]) -> int:
-        """Append each message whose id is new, oldest first. Returns how many were added."""
+        """Append each message whose id is new, oldest first, its secrets redacted. Returns how many were added."""
         self.need_write()
         new, seen = [], set()
         for m in msgs:
@@ -200,7 +203,9 @@ class Tree:
         new.sort(key=lambda m: parse_at(m["at"]))
         for m in new:
             thread = m.get("thread")
-            rec = {"i": self.count, "id": m["id"], "at": m["at"], "who": clean(m["who"]), "text": clean(m["text"]),
+            text, n = redact_secrets(m["text"])
+            self.redacted += n
+            rec = {"i": self.count, "id": m["id"], "at": m["at"], "who": clean(m["who"]), "text": text,
                    "thread": clean(thread) if isinstance(thread, str) else thread}
             self._append("messages.jsonl", rec)
             self.messages.append(rec)
