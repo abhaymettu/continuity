@@ -60,6 +60,8 @@ def merge(parts: list[Part], size: Callable[[Part], int], low: float, can: Calla
 
 
 def _saved(tree: Tree, budget: int) -> list[Part]:
+    if budget <= 0:
+        raise ValueError(f"view budget must be positive, got {budget}")
     raw = tree.index.get("views", {}).get(str(budget), [])
     parts: list[Part] = []
     for x in raw if isinstance(raw, list) else []:
@@ -80,7 +82,7 @@ def update(tree: Tree, budget: int) -> list[Part]:
     """The writer's step (run by build): reach the saved view to the end and save it; merge only when nothing is left
     to build, so every saved part is built and the merge follows due order (a partly built tree would otherwise merge
     newer free fits ahead of older nodes still waiting on the compactor)."""
-    assert tree.write
+    tree.need_write()
     parts = reach(tree, _saved(tree, budget))
     size = _size(tree)
     if sum(size(p) for p in parts) >= budget and not tree.ready():
@@ -106,7 +108,7 @@ def view(tree: Tree, budget: int) -> tuple[str, dict]:
         dropped += 1
     if dropped:
         note = f"[{dropped} oldest lines dropped to stay under {budget} bytes; zoom the tree's roots for them]"
-        while lines and total + nbytes(note) + 1 >= budget:
+        while len(lines) > 1 and total + nbytes(note) + 1 >= budget:  # the newest line outranks the notice
             total -= nbytes(lines[0]) + 1
             lines.pop(0)
             dropped += 1

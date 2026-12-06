@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from datetime import UTC, datetime
@@ -39,6 +40,7 @@ from .adapter import (
     apply_withhold,
     by_scope,
     configured_withhold,
+    scope_of,
     withhold_pattern,
 )
 from .build import build
@@ -228,90 +230,113 @@ def _dry_run_counts(store: str, groups: dict[str, list[dict]]) -> tuple[dict[str
     return would_add, skipped_dup
 
 
-def _run_ingest(a: argparse.Namespace) -> int:
+def _ingest_withhold(a: argparse.Namespace) -> re.Pattern[str] | None:
+    """One pattern from --withhold plus, with --withhold-client, the configured patterns."""
     patterns = list(a.withhold or [])
     if a.withhold_client:
         configured = configured_withhold()
         if configured is None:
             raise ValueError(f"--withhold-client needs {WITHHOLD_ENV} (one regex per line)")
         patterns.append(configured.pattern)
-    withhold = withhold_pattern(patterns)
-    source = sys.stdin if a.src == "-" else a.src
+    return withhold_pattern(patterns)
 
-    if a.scope:
-        adapter = SharedLogAdapter(source, scope=a.scope, withhold_pattern=withhold)
-        rep = adapter.read(a.since)
-        groups = {a.scope: rep.accepted} if rep.accepted else {}
-        if a.dry_run:
-            would_add, skipped_dup = _dry_run_counts(a.store, groups)
-            out = {
-                "dry_run": True,
-                "scope": a.scope,
-                "would_add": would_add,
-                "skipped_duplicate": skipped_dup,
-                "skipped_scope": rep.skipped_scope,
-                "skipped_thread": rep.skipped_thread,
-                "withheld_messages": rep.withheld_messages,
-            }
-            print(json.dumps(out, ensure_ascii=False))
-            return 0
+
+def _emit_ingest(a: argparse.Namespace, groups: dict[str, list[dict]], extra: dict, head: dict | None = None) -> int:
+    """Report what a dry run would add, or ingest each scope's messages and report what was added."""
+    if a.dry_run:
+        would_add, skipped_dup = _dry_run_counts(a.store, groups)
+        out = {"dry_run": True, **(head or {}), "would_add": would_add, "skipped_duplicate": skipped_dup, **extra}
+    else:
         added: dict[str, int] = {}
         for scope, msgs in sorted(groups.items()):
             with Tree(a.store, scope, write=True) as t:
                 added[scope] = t.ingest(msgs)
         _refresh_after_ingest(a.store, added)
-        out = {
-            "added": added,
-            "skipped_scope": rep.skipped_scope,
-            "skipped_thread": rep.skipped_thread,
-            "withheld_messages": rep.withheld_messages,
-        }
-        print(json.dumps(out, ensure_ascii=False))
-        return 0
+        out = {"added": added, **extra}
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def _run_ingest(a: argparse.Namespace) -> int:
+    withhold = _ingest_withhold(a)
+    source = sys.stdin if a.src == "-" else a.src
+
+    if a.scope:
+        rep = SharedLogAdapter(source, scope=a.scope, withhold_pattern=withhold).read(a.since)
+        groups = {a.scope: rep.accepted} if rep.accepted else {}
+        return _emit_ingest(a, groups, {"skipped_scope": rep.skipped_scope, "skipped_thread": rep.skipped_thread,
+                                        "withheld_messages": rep.withheld_messages}, {"scope": a.scope})
 
     allowed = set(a.scopes.split(",")) if a.scopes else None
-    if source is sys.stdin:
-        records = JsonlAdapter(sys.stdin).messages(a.since)
-    else:
-        records = _iter_source_records(source, a.since)
-    if withhold:
-        if allowed is not None:  # count withholding only over the scopes taken
-            records = (m for m in records if (m.get("scope") or "main") in allowed)
-        wrep = apply_withhold(records, withhold)
-        groups = by_scope(wrep.accepted, allowed)
-        if a.dry_run:
-            would_add, skipped_dup = _dry_run_counts(a.store, groups)
-            print(json.dumps({
-                "dry_run": True,
-                "would_add": would_add,
-                "skipped_duplicate": skipped_dup,
-                "skipped_thread": wrep.skipped_thread,
-                "withheld_messages": wrep.withheld_messages,
-            }, ensure_ascii=False))
-            return 0
-        added = {}
-        for scope, msgs in sorted(groups.items()):
-            with Tree(a.store, scope, write=True) as t:
-                added[scope] = t.ingest(msgs)
-        _refresh_after_ingest(a.store, added)
-        print(json.dumps({
-            "added": added,
-            "skipped_thread": wrep.skipped_thread,
-            "withheld_messages": wrep.withheld_messages,
-        }, ensure_ascii=False))
-        return 0
-    groups = by_scope(records, allowed)
-    if a.dry_run:
-        would_add, skipped_dup = _dry_run_counts(a.store, groups)
-        print(json.dumps({"dry_run": True, "would_add": would_add, "skipped_duplicate": skipped_dup}, ensure_ascii=False))
-        return 0
-    added = {}
-    for scope, msgs in sorted(groups.items()):
-        with Tree(a.store, scope, write=True) as t:
-            added[scope] = t.ingest(msgs)
-    _refresh_after_ingest(a.store, added)
-    print(json.dumps({"added": added}))
+    records = JsonlAdapter(sys.stdin).messages(a.since) if source is sys.stdin else _iter_source_records(source, a.since)
+    if not withhold:
+        return _emit_ingest(a, by_scope(records, allowed), {})
+    if allowed is not None:  # count withholding only over the scopes taken
+        records = (m for m in records if scope_of(m) in allowed)
+    wrep = apply_withhold(records, withhold)
+    return _emit_ingest(a, by_scope(wrep.accepted, allowed),
+                        {"skipped_thread": wrep.skipped_thread, "withheld_messages": wrep.withheld_messages})
+
+
+def _run_build(a: argparse.Namespace) -> int:
+    budgets = [int(x) for x in a.views.split(",") if x.strip()]
+    comp: Compactor = CommandCompactor(a.cmd, a.timeout) if a.cmd is not None else ClipCompactor()
+    with Tree(a.store, a.scope, write=True) as t:
+        rep = build(t, comp, a.max_calls, jobs=max(1, a.jobs))
+        for b in sorted(set(budgets) | {int(k) for k in t.index["views"]}):
+            update(t, b)
+        t.index["built_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+        t.save_index()
+        out = {"scope": a.scope, "messages": t.count, "built": rep.counts, "calls": rep.calls,
+               "stopped": rep.stopped, "ready": len(t.ready())}
+        if a.json:
+            out["new"] = rep.built
+        print(json.dumps(out, ensure_ascii=False))
     return 0
+
+
+def _run_captures(a: argparse.Namespace) -> int:
+    pat = None if a.no_client_filter else configured_withhold()
+    if a.mark_reviewed or a.mark_all_reviewed:
+        res = mark_reviewed(a.store, a.mark_reviewed or (), by=a.by, mark_all=bool(a.mark_all_reviewed),
+                            withhold_pattern=pat)
+        if a.json:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            print(f"marked {res['marked_count']} reviewed; remaining: {res['remaining']}")
+            if res["unknown"]:
+                print("unknown: " + ", ".join(res["unknown"]), file=sys.stderr)
+        return 0
+    res = list_captures(a.store, limit=a.limit, max_bytes=a.max_bytes,
+                        include_reviewed=a.include_reviewed, withhold_pattern=pat)
+    if a.json:
+        print(json.dumps(res, ensure_ascii=False))
+    else:
+        sys.stdout.write(format_captures(res))
+    return 0
+
+
+def _run_read(a: argparse.Namespace) -> int:
+    """The read-only verbs over one tree: view, zoom, search, stats."""
+    t = Tree(a.store, a.scope)
+    if a.verb == "view":
+        text, st = view(t, a.budget)
+        sys.stdout.write(text)
+        if a.stats:
+            print(json.dumps(st), file=sys.stderr)
+        return 0
+    if a.verb == "zoom":
+        sys.stdout.write(read.zoom(t, a.target))
+        return 0
+    if a.verb == "search":
+        for h in read.search(t, a.query, a.k):
+            print(json.dumps(h, ensure_ascii=False) if a.json else f"{h['ref']} {h['at'][:16]} {h['who']}: {h['text']} [{h['id']}]")
+        return 0
+    if a.verb == "stats":
+        st = stats(t)
+        print(json.dumps(st) if a.json else "\n".join(f"{k}: {v}" for k, v in st.items()))
+        return 0
+    return 2
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -324,58 +349,10 @@ def main(argv: list[str] | None = None) -> int:
         if a.verb in ("index", "sessions", "fts", "read", "query"):
             return _run_l2(a)
         if a.verb == "build":
-            budgets = [int(x) for x in a.views.split(",") if x.strip()]
-            comp: Compactor = CommandCompactor(a.cmd, a.timeout) if a.cmd else ClipCompactor()
-            with Tree(a.store, a.scope, write=True) as t:
-                rep = build(t, comp, a.max_calls, jobs=max(1, a.jobs))
-                for b in sorted(set(budgets) | {int(k) for k in t.index["views"]}):
-                    update(t, b)
-                t.index["built_at"] = datetime.now(UTC).isoformat(timespec="seconds")
-                t.save_index()
-                out = {"scope": a.scope, "messages": t.count, "built": rep.counts, "calls": rep.calls,
-                       "stopped": rep.stopped, "ready": len(t.ready())}
-                if a.json:
-                    out["new"] = rep.built
-                print(json.dumps(out, ensure_ascii=False))
-            return 0
+            return _run_build(a)
         if a.verb == "captures":
-            pat = None if a.no_client_filter else configured_withhold()
-            if a.mark_reviewed or a.mark_all_reviewed:
-                res = mark_reviewed(a.store, a.mark_reviewed or (), by=a.by, mark_all=bool(a.mark_all_reviewed),
-                                    withhold_pattern=pat)
-                if a.json:
-                    print(json.dumps(res, ensure_ascii=False))
-                else:
-                    print(f"marked {res['marked_count']} reviewed; remaining: {res['remaining']}")
-                    if res["unknown"]:
-                        print("unknown: " + ", ".join(res["unknown"]), file=sys.stderr)
-                return 0
-            res = list_captures(a.store, limit=a.limit, max_bytes=a.max_bytes,
-                                include_reviewed=a.include_reviewed, withhold_pattern=pat)
-            if a.json:
-                print(json.dumps(res, ensure_ascii=False))
-            else:
-                sys.stdout.write(format_captures(res))
-            return 0
-        t = Tree(a.store, a.scope)
-        if a.verb == "view":
-            text, st = view(t, a.budget)
-            sys.stdout.write(text)
-            if a.stats:
-                print(json.dumps(st), file=sys.stderr)
-            return 0
-        if a.verb == "zoom":
-            sys.stdout.write(read.zoom(t, a.target))
-            return 0
-        if a.verb == "search":
-            hits = read.search(t, a.query, a.k)
-            for h in hits:
-                print(json.dumps(h, ensure_ascii=False) if a.json else f"{h['ref']} {h['at'][:16]} {h['who']}: {h['text']} [{h['id']}]")
-            return 0
-        if a.verb == "stats":
-            st = stats(t)
-            print(json.dumps(st) if a.json else "\n".join(f"{k}: {v}" for k, v in st.items()))
-            return 0
+            return _run_captures(a)
+        return _run_read(a)
     except Busy as err:
         print(f"continuity: busy, another writer holds {err}", file=sys.stderr)
         return 75

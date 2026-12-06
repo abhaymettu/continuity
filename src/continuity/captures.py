@@ -16,6 +16,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .adapter import withheld
 from .adapter import withhold_pattern as compile_withhold
 from .tree import Busy, flat, nbytes, stamp
 
@@ -70,6 +71,29 @@ def _format_item_line(item: dict) -> str:
     return f"- [{item['ref']}] ({stamp(item['at'])}) {item['text']}  [id:{item['id']}]"
 
 
+def _entry(rec: dict) -> tuple[str, str, str, str] | None:
+    """(ref, raw text, flattened text, at) for a well-formed queue record, else None."""
+    ref, text, at = rec.get("ref"), rec.get("text"), rec.get("at")
+    if not (isinstance(ref, str) and ref.strip() and isinstance(text, str) and text.strip()):
+        return None
+    return ref.strip(), text, flat(text), at if isinstance(at, str) and at.strip() else ""
+
+
+def _fit(kept: list[dict], omitted: int, max_bytes: int) -> int:
+    """Drop the oldest kept items until the rendered list fits max_bytes; return the new omitted count."""
+    if max_bytes <= 0:
+        return omitted
+    while kept:
+        lines = [_format_item_line(it) for it in kept]
+        if omitted > 0:
+            lines.insert(0, f"[{omitted} older unreviewed capture(s) omitted]")
+        if nbytes("\n".join(lines) + "\n") <= max_bytes:
+            break
+        kept.pop(0)
+        omitted += 1
+    return omitted
+
+
 def list_captures(
     store: str | os.PathLike[str],
     *,
@@ -90,15 +114,11 @@ def list_captures(
     candidates: list[dict] = []
 
     for rec in _read_jsonl_tolerant(root / QUEUE_FILE):
-        ref = rec.get("ref")
-        text = rec.get("text")
-        at = rec.get("at")
-        if not (isinstance(ref, str) and ref.strip() and isinstance(text, str) and text.strip()):
+        entry = _entry(rec)
+        if entry is None:
             continue
-        ref = ref.strip()
-        clean_text = flat(text)
-        at_str = at if isinstance(at, str) and at.strip() else ""
-        if pat and (pat.search(clean_text) or pat.search(ref)):
+        ref, text, clean_text, at_str = entry
+        if pat and (withheld(pat, text) or withheld(pat, ref)):
             filtered_client += 1
             continue
         norm_key = clean_text.lower()
@@ -109,27 +129,15 @@ def list_captures(
 
         cid = capture_id(ref, clean_text)
         is_rev = cid in reviewed_ids or ref in reviewed_refs
-        if is_rev:
-            reviewed_count += 1
-            if not include_reviewed:
-                continue
+        reviewed_count += is_rev
+        if is_rev and not include_reviewed:
+            continue
         candidates.append({"id": cid, "ref": ref, "at": at_str, "text": clean_text, "reviewed": is_rev})
 
     total = len(candidates)
     # Keep the newest `limit` items, preserving chronological order (oldest first within kept window)
     kept = candidates[-limit:] if limit > 0 else []
-    omitted = total - len(kept)
-
-    # Trim oldest kept items until rendered output fits within max_bytes
-    if max_bytes > 0:
-        while kept:
-            lines = [_format_item_line(it) for it in kept]
-            if omitted > 0:
-                lines.insert(0, f"[{omitted} older unreviewed capture(s) omitted]")
-            if nbytes("\n".join(lines) + "\n") <= max_bytes:
-                break
-            kept.pop(0)
-            omitted += 1
+    omitted = _fit(kept, total - len(kept), max_bytes)
 
     return {
         "items": kept,

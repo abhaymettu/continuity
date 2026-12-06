@@ -40,7 +40,8 @@ CI runs all three checks on Python 3.11 and 3.13 for every push to `main` and ev
 - **Scopes are isolated.** Each scope is its own directory and its own index file. No code path reads two scopes into one tree, summary or query. `--scope shared` is fail-closed.
 - **SQL stays read-only.** Queries run on a `mode=ro` connection with `PRAGMA query_only` and a `set_authorizer` allowlist, one statement per call, a 2 second limit and at most 500 rows. Widen the allowlist only with a test that proves the new function cannot write, attach or reach another scope.
 - **Readers never write the logs.** L1 readers write nothing. L2 readers write only the derived index, and nothing with `--read-only`.
-- **One writer.** A second writer exits 75 at once; readers take no lock.
+- **One writer.** A second writer exits 75 at once; readers take no lock. A tree opened read-only refuses every write
+  with `PermissionError` (an explicit check, never `assert`, so `python -O` keeps it), and a failed open releases its lock.
 
 ## Editing
 

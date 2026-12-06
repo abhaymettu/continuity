@@ -18,6 +18,9 @@ TRIES = 3          # failed build rounds before a node is built from its clipped
 LEAF_INPUT = 8000  # bytes of one message a leaf call reads: its first LEAF_HEAD and its last 3000, the cut named
 LEAF_HEAD = 5000
 SCOPE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
+# Invisible characters that can smuggle text past a reader: Unicode tags, bidi controls, zero-width spaces and marks,
+# word joiners and invisible operators, the byte-order mark. Joiners (U+200C, U+200D) stay: scripts and emoji need them.
+HIDDEN = re.compile("[\U000E0000-\U000E007F\u202A-\u202E\u2066-\u2069\u200B\u200E\u200F\u2060-\u2064\uFEFF]")
 
 
 class Busy(Exception):
@@ -33,8 +36,13 @@ def cut(text: str, limit: int = NODE) -> str:
     return text.encode("utf-8")[:limit].decode("utf-8", "ignore")
 
 
+def clean(text: str) -> str:
+    """The text without HIDDEN characters; applied to every message on ingest and every line on write."""
+    return HIDDEN.sub("", text)
+
+
 def flat(text: str) -> str:
-    return " ".join(text.split())
+    return " ".join(clean(text).split())
 
 
 def span(l: int, i: int) -> tuple[int, int]:
@@ -104,15 +112,24 @@ class Tree:
             except BlockingIOError:
                 self._lock.close()
                 raise Busy(str(self.dir)) from None
-        self.messages: list[dict] = _read_lines(self.dir / "messages.jsonl", write)
-        for k, m in enumerate(self.messages):
-            if m.get("i") != k:
-                raise ValueError(f"{self.dir}/messages.jsonl line {k + 1}: i={m.get('i')}, expected {k}")
-        self.ids = {m["id"]: m["i"] for m in self.messages}
-        self.nodes: dict[tuple[int, int], dict] = {}
-        for rec in _read_lines(self.dir / "nodes.jsonl", write):
-            self.nodes.setdefault((rec["l"], rec["i"]), rec)
-        self.index = self._load_index()
+        try:
+            self.messages: list[dict] = _read_lines(self.dir / "messages.jsonl", write)
+            for k, m in enumerate(self.messages):
+                if m.get("i") != k:
+                    raise ValueError(f"{self.dir}/messages.jsonl line {k + 1}: i={m.get('i')}, expected {k}")
+            self.ids = {m["id"]: m["i"] for m in self.messages}
+            self.nodes: dict[tuple[int, int], dict] = {}
+            for rec in _read_lines(self.dir / "nodes.jsonl", write):
+                self.nodes.setdefault((rec["l"], rec["i"]), rec)
+            self.index = self._load_index()
+        except BaseException:
+            self.close()  # a store that fails to open never keeps its lock
+            raise
+
+    def need_write(self) -> None:
+        """Refuse a write on a tree opened without the lock. An explicit raise, so `python -O` cannot strip it."""
+        if not self.write:
+            raise PermissionError(f"{self.dir}: opened read-only, so it takes no writes")
 
     def close(self) -> None:
         if self._lock:
@@ -139,7 +156,7 @@ class Tree:
         return idx
 
     def save_index(self) -> None:
-        assert self.write
+        self.need_write()
         self.sync()
         self.index.update(count=len(self.messages), nodes=len(self.nodes), scope=self.scope)
         tmp = self.dir / "index.json.tmp"
@@ -147,7 +164,7 @@ class Tree:
         os.replace(tmp, self.dir / "index.json")
 
     def _append(self, name: str, rec: dict) -> None:
-        assert self.write
+        self.need_write()
         with open(self.dir / name, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")  # whole line per write; a kill leaves at most a torn tail
 
@@ -169,6 +186,7 @@ class Tree:
 
     def ingest(self, msgs: Iterable[dict]) -> int:
         """Append each message whose id is new, oldest first. Returns how many were added."""
+        self.need_write()
         new, seen = [], set()
         for m in msgs:
             mid, text, who, at = m.get("id"), m.get("text"), m.get("who"), m.get("at")
@@ -181,8 +199,9 @@ class Tree:
             new.append(m)
         new.sort(key=lambda m: parse_at(m["at"]))
         for m in new:
-            rec = {"i": self.count, "id": m["id"], "at": m["at"], "who": m["who"], "text": m["text"],
-                   "thread": m.get("thread")}
+            thread = m.get("thread")
+            rec = {"i": self.count, "id": m["id"], "at": m["at"], "who": clean(m["who"]), "text": clean(m["text"]),
+                   "thread": clean(thread) if isinstance(thread, str) else thread}
             self._append("messages.jsonl", rec)
             self.messages.append(rec)
             self.ids[rec["id"]] = rec["i"]
@@ -221,8 +240,10 @@ class Tree:
         return cut(flat(self.fallback(l - 1, 2 * i)) + " / " + flat(self.fallback(l - 1, 2 * i + 1)))
 
     def put(self, l: int, i: int, text: str, how: str) -> None:
+        self.need_write()
         if (l, i) in self.nodes:
             return  # written once, ever
+        text = clean(text)
         if nbytes(text) > NODE:
             raise ValueError(f"node {ref(l, i)} is {nbytes(text)} bytes, over {NODE}")
         rec = {"l": l, "i": i, "text": text, "how": how}

@@ -85,29 +85,78 @@ def _call(compactor: Compactor, items: list[Item], ctx: str) -> list[str | None]
         return err
 
 
+def _take_fits(tree: Tree, rep: Report) -> tuple[bool, list[tuple[int, int]]]:
+    """Store every ready node whose flattened source already fits; return (any stored, the rest to compact)."""
+    progressed = False
+    todo: list[tuple[int, int]] = []
+    for l, i in tree.ready():
+        src = tree.source(l, i)
+        if src is None:
+            continue
+        line = flat(src)
+        if nbytes(line) <= NODE:
+            _put(tree, rep, l, i, line, "fit")
+            progressed = True
+        else:
+            todo.append((l, i))
+    tree.sync()
+    return progressed, todo
+
+
+def _ask(compactor: Compactor, work: list[tuple[list[Item], str]]) -> list[list[str | None] | Unavailable]:
+    """Run each batch through the compactor, in parallel when there is more than one."""
+    if len(work) == 1:
+        return [_call(compactor, *work[0])]
+    with ThreadPoolExecutor(len(work)) as pool:
+        return list(pool.map(lambda w: _call(compactor, *w), work))
+
+
+def _failed(tree: Tree, rep: Report, batch: list[tuple[int, int, str]]) -> None:
+    """Count a failed attempt on each node of the batch; clip the ones out of tries."""
+    for l, i, _ in batch:
+        key = f"{l},{i}"
+        tree.index["attempts"][key] = tree.index["attempts"].get(key, 0) + 1
+        if tree.index["attempts"][key] >= TRIES:
+            _put(tree, rep, l, i, _clip(tree, l, i), "clip")
+
+
+def _retry(tree: Tree, compactor: Compactor, rep: Report, max_calls: int | None,
+           l: int, i: int, inp: str, ctx: str, line: str) -> None:
+    """One more call for an answer over the node limit, told its size; cut whatever still does not fit."""
+    again = None
+    if max_calls is None or rep.calls < max_calls:
+        rep.calls += 1
+        item = Item(ref(l, i), "leaf" if l == 0 else "merge", inp, OVER.format(got=nbytes(line), limit=NODE))
+        res = _call(compactor, [item], ctx)
+        again = None if isinstance(res, Unavailable) else res[0]
+    again = flat(again) if again is not None else None
+    if again and nbytes(again) <= NODE:
+        _put(tree, rep, l, i, again, "model")
+    else:
+        _put(tree, rep, l, i, cut(again or line), "cut")
+
+
+def _land(tree: Tree, compactor: Compactor, rep: Report, max_calls: int | None,
+          batch: list[tuple[int, int, str]], ctx: str, lines: list[str | None]) -> None:
+    """Store one batch's answers: empty clips, fitting lands, oversize gets one retry."""
+    for (l, i, inp), raw in zip(batch, lines):
+        line = flat(raw) if raw is not None else None
+        if not line:
+            _put(tree, rep, l, i, _clip(tree, l, i), "clip")
+        elif nbytes(line) <= NODE:
+            _put(tree, rep, l, i, line, "model")
+        else:
+            _retry(tree, compactor, rep, max_calls, l, i, inp, ctx, line)
+
+
 def build(tree: Tree, compactor: Compactor, max_calls: int | None = None, jobs: int = 1,
           batch_items: int = BATCH_ITEMS, batch_bytes: int = BATCH_BYTES) -> Report:
     """Build every node that can be built. Stops at max_calls compactor calls or when the compactor is unreachable.
     `jobs` batches run at once; their lines are written in build order after all of them return."""
-    assert tree.write
+    tree.need_write()
     rep = Report()
-    while True:
-        ready = tree.ready()
-        if not ready:
-            break
-        progressed = False
-        todo: list[tuple[int, int]] = []
-        for l, i in ready:
-            src = tree.source(l, i)
-            if src is None:
-                continue
-            line = flat(src)
-            if nbytes(line) <= NODE:
-                _put(tree, rep, l, i, line, "fit")
-                progressed = True
-            else:
-                todo.append((l, i))
-        tree.sync()
+    while tree.ready():
+        progressed, todo = _take_fits(tree, rep)
         if progressed:
             continue  # fits unlock parents; take them before spending calls
         if not todo:
@@ -120,41 +169,14 @@ def build(tree: Tree, compactor: Compactor, max_calls: int | None = None, jobs: 
         work = [([Item(ref(l, i), "leaf" if l == 0 else "merge", inp) for l, i, inp in b],
                  context(tree, b[0][1] << b[0][0])) for b in batches]
         rep.calls += len(work)
-        if len(work) == 1:
-            answers = [_call(compactor, *work[0])]
-        else:
-            with ThreadPoolExecutor(len(work)) as pool:
-                answers = list(pool.map(lambda w: _call(compactor, *w), work))
         down = False
-        for batch, (items, ctx), lines in zip(batches, work, answers):
+        for batch, (_, ctx), lines in zip(batches, work, _ask(compactor, work)):
             if isinstance(lines, Unavailable):
                 down = True
                 rep.stopped = f"compactor unavailable: {lines}"
-                for l, i, _ in batch:
-                    key = f"{l},{i}"
-                    tree.index["attempts"][key] = tree.index["attempts"].get(key, 0) + 1
-                    if tree.index["attempts"][key] >= TRIES:
-                        _put(tree, rep, l, i, _clip(tree, l, i), "clip")
-                continue
-            for (l, i, inp), raw in zip(batch, lines):
-                line = flat(raw) if raw is not None else None
-                if not line:
-                    _put(tree, rep, l, i, _clip(tree, l, i), "clip")
-                elif nbytes(line) <= NODE:
-                    _put(tree, rep, l, i, line, "model")
-                else:
-                    again = None
-                    if max_calls is None or rep.calls < max_calls:
-                        rep.calls += 1
-                        item = Item(ref(l, i), "leaf" if l == 0 else "merge", inp,
-                                    OVER.format(got=nbytes(line), limit=NODE))
-                        res = _call(compactor, [item], ctx)
-                        again = None if isinstance(res, Unavailable) else res[0]
-                    again = flat(again) if again is not None else None
-                    if again and nbytes(again) <= NODE:
-                        _put(tree, rep, l, i, again, "model")
-                    else:
-                        _put(tree, rep, l, i, cut(again or line), "cut")
+                _failed(tree, rep, batch)
+            else:
+                _land(tree, compactor, rep, max_calls, batch, ctx, lines)
         tree.sync()
         if down:
             break

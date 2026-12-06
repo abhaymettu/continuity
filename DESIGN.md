@@ -14,7 +14,9 @@ curated memory. A small Python package, standard library only, no model vendor, 
    1 to 32 characters of `a-z`, `0-9`, `_`, `-`, starting with a letter or digit. A timestamp without an offset is
    read as UTC. `ingest` appends
    each new id once, oldest `at` first within a batch, with `i` = its place in the stream from 0. A known id is
-   skipped, so ingesting the same batch twice changes nothing. Records are append-only.
+   skipped, so ingesting the same batch twice changes nothing. Records are append-only. Invisible characters that
+   can smuggle text past a reader (Unicode tags, bidi controls, zero-width spaces and marks, word joiners, the BOM;
+   not the joiners U+200C/U+200D) are removed from `text`, `who` and `thread` on ingest and from every node line.
 3. **Tree.** Node `(0, i)` is message `i` as one line of at most 512 bytes of UTF-8. Node `(l, i)` merges
    `(l-1, 2i)` and `(l-1, 2i+1)`; it exists once both children do. Its reference is `start+n` with
    `start = i * 2^l`, `n = 2^l`. A node's source is `who: text` (leaf) or its two children's lines (merge). A source
@@ -22,7 +24,9 @@ curated memory. A small Python package, standard library only, no model vendor, 
 4. **Compactor.** `summarize(input, context) -> line | None`, batched as `summarize_batch(items, context)`.
    The prompt gives UniChat's value order: the user's words near verbatim, then lasting decisions, effects and
    failures, then findings and open questions, then tool steps. A `None` answer (refusal, empty) makes the node its
-   source clipped to 512 bytes (`how: clip`). A line over 512 bytes is asked once more with the overrun named, then
+   source clipped to 512 bytes (`how: clip`). The prompt's tags carry a fresh random mark the data does not hold,
+   so a message cannot close its own fence; the reply's first `{"lines": [...]}` object is read wherever it sits
+   among other text or braces. An empty `--cmd` is refused (exit 1), never read as "no model". A line over 512 bytes is asked once more with the overrun named, then
    cut (`how: cut`). The retry counts against `max_calls`; with no call left, or when the retry cannot reach the
    compactor, the first answer is cut at once (the node has a model answer, so no attempt is counted and the round
    goes on). A compactor that cannot be reached raises `Unavailable`: the round stops, each node of the
@@ -48,7 +52,8 @@ curated memory. A small Python package, standard library only, no model vendor, 
    so every saved part is built and the merge follows due order; a build cut short saves the parts reached to the
    end, unmerged. `view` itself never writes: it reaches the saved parts to the stream's end in memory, merges in
    memory in due order over every complete node if needed (a parent not built yet shows as its children's lines
-   joined and clipped), and in the last resort drops the oldest lines with a count line. So a partly built tree
+   joined and clipped), and in the last resort drops the oldest lines with a count line; the newest line is never
+   dropped to make room for that count line. A budget that is not positive is refused. So a partly built tree
    still fades oldest first.
 7. **Zoom.** `zoom(start+n)`: n = 1 prints message `start` whole, verbatim, with its id; n > 1 prints the two child
    lines. A message id (as the adapter gave it) zooms to its leaf. A bad reference lists the tree's roots.
@@ -66,9 +71,13 @@ curated memory. A small Python package, standard library only, no model vendor, 
    - **Withhold (`--withhold REGEX`, repeatable, and `--withhold-client`):** the package names no one. Patterns come
      from the caller: `--withhold` on the command line, and `--withhold-client` adds the patterns in
      `CONTINUITY_WITHHOLD_PATTERNS` (one Python regex per line); `--withhold-client` with none set refuses before
-     reading. All patterns are matched case-insensitively. Any record whose `thread`, `thread_title`, `title`, or
+     reading. All patterns are matched case-insensitively. Any record whose `id`, `thread`, `thread_title`, `title`, or
      `who` matches is skipped whole (`skipped_thread`); any record whose `text` matches has `text` replaced by
-     `[withheld: client text]` before ingest (`withheld_messages`). A marker that matches a pattern is refused.
+     `[withheld: client text]` before ingest (`withheld_messages`). A marker that matches a pattern is refused. A value matches as written or as a reader sees it: invisible format
+     characters removed, NFKC-folded, spaces collapsed, and `_` read as a space (`\bacme\b` matches `acme_room`).
+     One scope rule serves every ingest path (`--scope`, `--scopes`, default): a string `scope` names it, else
+     `shared: true` means `shared`, else `main`; a record whose `scope` and `shared` disagree is dropped, and a
+     `scope` that is not a string is an error.
      With `--scopes`, records outside the taken scopes are dropped first, so they never count as withheld. A string
      pattern passed to the Python API (`SharedLogAdapter`, `apply_withhold`, `list_captures`) is case-insensitive too.
 10. **Captures.** `continuity captures --store DIR` reads `DIR/capture-queue.jsonl` (append-only `{at, ref, text}` rows
