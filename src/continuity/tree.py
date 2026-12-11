@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .redact import HIDDEN, redact_secrets
+from .redact import HIDDEN, sanitize_ingest
 
 NODE = 512
 TRIES = 3          # failed build rounds before a node is built from its clipped source
@@ -107,6 +107,7 @@ class Tree:
         self.write = write
         self._lock = None
         self.redacted = 0  # secret spans this Tree's ingest replaced
+        self.stripped_injections = 0
         if write:
             self.dir.mkdir(parents=True, exist_ok=True)
             self._lock = open(self.dir / ".lock", "a")
@@ -203,8 +204,9 @@ class Tree:
         new.sort(key=lambda m: parse_at(m["at"]))
         for m in new:
             thread = m.get("thread")
-            text, n = redact_secrets(m["text"])
+            text, n, n_inj = sanitize_ingest(m["text"])
             self.redacted += n
+            self.stripped_injections += n_inj
             rec = {"i": self.count, "id": m["id"], "at": m["at"], "who": clean(m["who"]), "text": text,
                    "thread": clean(thread) if isinstance(thread, str) else thread}
             self._append("messages.jsonl", rec)
@@ -213,7 +215,32 @@ class Tree:
         if new:
             self.sync()
             self.save_index()
+            self._mirror_canonical_events(new_start=self.count - len(new))
         return len(new)
+
+    def _mirror_canonical_events(self, new_start: int) -> None:
+        """Mirror newly ingested records ADD-only into `<store>/events.jsonl` (best-effort under store lock)."""
+        root = self.dir.parent
+        target = root / "events.jsonl"
+        lock_path = root / ".events.lock"
+        try:
+            with open(lock_path, "a") as lk:
+                fcntl.flock(lk, fcntl.LOCK_EX)
+                with open(target, "a", encoding="utf-8") as fh:
+                    for rec in self.messages[new_start:]:
+                        ev = {
+                            "id": rec["id"],
+                            "at": rec["at"],
+                            "who": rec["who"],
+                            "text": rec["text"],
+                            "thread": rec.get("thread"),
+                            "scope": self.scope,
+                        }
+                        fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+        except OSError:
+            pass
 
     # nodes
 

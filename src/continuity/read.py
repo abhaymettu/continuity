@@ -20,13 +20,23 @@ class NotFound(LookupError):
 
 
 def zoom(tree: Tree, target: str) -> str:
-    """`start+n`: n = 1 the message whole and verbatim, else the node's two child lines. A message id zooms to its leaf."""
+    """`start+n`: n = 1 verbatim message, else child lines; `start..end` verbatim episode range; or a message id."""
+    rm = re.fullmatch(r"(\d+)\.\.(\d+)", target.strip())
+    if rm:
+        a, b = int(rm[1]), int(rm[2])
+        if 0 <= a <= b < tree.count:
+            out = []
+            for idx in range(a, min(b + 1, a + 200)):
+                m = tree.messages[idx]
+                out.append(f"{idx}+1 {stamp(m['at'])} {m['who']} [{m['id']}]:\n{m['text']}\n")
+            return "".join(out)
+        raise NotFound(f"no episode range {target!r}: store has {tree.count} messages")
     part = parse_ref(target)
     if part is None and target in tree.ids:
         part = (0, tree.ids[target])
     if part is None or not tree.exists(*part):
         roots = ", ".join(ref(*r) for r in tree.roots()) or "none (empty tree)"
-        raise NotFound(f"no line {target!r}: give start+n with n a power of 2 and start a multiple of n, or a message "
+        raise NotFound(f"no line {target!r}: give start+n with n a power of 2 and start a multiple of n, start..end, or a message "
                        f"id. The tree's roots: {roots}.")
     l, i = part
     if l == 0:

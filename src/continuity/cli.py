@@ -31,7 +31,7 @@ import sqlite3
 import sys
 from datetime import UTC, datetime
 
-from . import index, mcp, read
+from . import events, index, mcp, read
 from .adapter import (
     WITHHOLD_ENV,
     JsonlAdapter,
@@ -48,7 +48,7 @@ from .captures import format_captures, list_captures, mark_reviewed
 from .compactor import ClipCompactor, CommandCompactor, Compactor
 from .redact import redact_secrets
 from .tree import Busy, Tree, parse_at, stamp
-from .view import update, view
+from .view import pointer_view, update, view
 
 DEFAULT_BUDGET = 96_000
 
@@ -74,7 +74,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--withhold-client", action="store_true",
                    help=f"also apply the patterns in {WITHHOLD_ENV}; refuses when none are set")
     p.add_argument("--since")
+    p.add_argument("--host-shard", dest="host_shard", help="append to host-scoped shard events.<host>.jsonl (lowercase ASCII)")
     p.add_argument("--dry-run", action="store_true", help="validate, filter, and count duplicates without locking or writing")
+    p = sub.add_parser("merge-shards", allow_abbrev=False, help="merge events.<host>.jsonl shards into canonical scopes + FTS5")
+    _store_args(p, scope=False)
+    p.add_argument("--scopes", help="comma-separated scopes to merge (default: all)")
     p = sub.add_parser("build", allow_abbrev=False)
     _store_args(p)
     p.add_argument("--cmd", help="compactor command: prompt on stdin, model reply on stdout")
@@ -86,6 +90,8 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("view", allow_abbrev=False)
     _store_args(p)
     p.add_argument("--budget", type=int, default=DEFAULT_BUDGET)
+    p.add_argument("--mode", choices=("auto", "pointers", "tree"), default="auto")
+    p.add_argument("--hours", type=float, default=24.0)
     p.add_argument("--stats", action="store_true", help="a JSON stats line on stderr")
     p = sub.add_parser("zoom", allow_abbrev=False)
     _store_args(p)
@@ -249,6 +255,11 @@ def _emit_ingest(a: argparse.Namespace, groups: dict[str, list[dict]], extra: di
     if a.dry_run:
         would_add, skipped_dup, redacted = _dry_run_counts(a.store, groups)
         out = {"dry_run": True, **(head or {}), "would_add": would_add, "skipped_duplicate": skipped_dup, **extra}
+    elif getattr(a, "host_shard", None):
+        flat_recs = [dict(m, scope=sc) for sc, msgs in sorted(groups.items()) for m in msgs]
+        res = events.append_events(a.store, flat_recs, host=a.host_shard)
+        redacted = res.pop("redacted_secrets", 0)
+        out = {**res, **extra}
     else:
         added: dict[str, int] = {}
         redacted = 0
@@ -323,11 +334,53 @@ def _run_captures(a: argparse.Namespace) -> int:
     return 0
 
 
+def _fts_fast_search(store: str, scope: str, query: str, k: int) -> list[dict] | None:
+    """Fast <100ms FTS5-backed search returning verbatim message text when index.sqlite matches the log."""
+    try:
+        conn = index.open_index(store, scope, read_only=True)
+    except (FileNotFoundError, sqlite3.Error, ValueError, OSError):
+        return None
+    try:
+        hits = index.fts(conn, query, None, k)
+        if not hits:
+            return None
+        seqs = [int(h["seq"]) for h in hits]
+        qmarks = ",".join("?" * len(seqs))
+        raw_map = dict(conn.execute(f"SELECT seq, text FROM messages WHERE seq IN ({qmarks})", seqs).fetchall())
+    except (index.QueryError, sqlite3.Error):
+        return None
+    finally:
+        conn.close()
+    out = []
+    for h in hits:
+        raw_text = " ".join(str(raw_map.get(int(h["seq"]), h.get("snippet") or "")).split())
+        out.append({
+            "ref": h["ref"],
+            "id": h["id"],
+            "at": h["at"],
+            "who": h["who"],
+            "score": round(abs(float(h.get("rank", 0.0))), 3),
+            "text": raw_text[:300] + (" [...]" if len(raw_text) > 300 else ""),
+        })
+    return out
+
+
 def _run_read(a: argparse.Namespace) -> int:
     """The read-only verbs over one tree: view, zoom, search, stats."""
+    if a.verb == "search":
+        fast = _fts_fast_search(a.store, a.scope, a.query, a.k)
+        if fast is not None:
+            for h in fast:
+                print(json.dumps(h, ensure_ascii=False) if a.json else f"{h['ref']} {h['at'][:16]} {h['who']}: {h['text']} [{h['id']}]")
+            return 0
     t = Tree(a.store, a.scope)
     if a.verb == "view":
-        text, st = view(t, a.budget)
+        mode = getattr(a, "mode", "auto")
+        use_pointers = mode == "pointers" or (mode == "auto" and not t.nodes and a.budget <= 16_384)
+        if use_pointers:
+            text, st = pointer_view(t, a.budget, hours=getattr(a, "hours", 24.0))
+        else:
+            text, st = view(t, a.budget)
         sys.stdout.write(text)
         if a.stats:
             print(json.dumps(st), file=sys.stderr)
@@ -351,6 +404,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.verb == "ingest":
             return _run_ingest(a)
+        if a.verb == "merge-shards":
+            allowed = set(a.scopes.split(",")) if a.scopes else None
+            print(json.dumps(events.merge_shards(a.store, scopes=allowed), ensure_ascii=False))
+            return 0
         if a.verb == "mcp":
             return mcp.main(a.store, a.scope, a.read_only)
         if a.verb in ("index", "sessions", "fts", "read", "query"):

@@ -10,9 +10,10 @@ from .adapter import (
 from .build import build
 from .captures import capture_id, format_captures, list_captures, mark_reviewed
 from .compactor import ClipCompactor, CommandCompactor, Item, Unavailable, summarize
+from .events import append_events, merge_shards
 from .read import search, zoom
 from .tree import NODE, Busy, Tree
-from .view import view
+from .view import pointer_view, view
 
 __all__ = [
     "NODE",
@@ -26,12 +27,15 @@ __all__ = [
     "SharedLogAdapter",
     "Tree",
     "Unavailable",
+    "append_events",
     "build",
     "capture_id",
     "configured_withhold",
     "format_captures",
     "list_captures",
     "mark_reviewed",
+    "merge_shards",
+    "pointer_view",
     "search",
     "summarize",
     "view",
