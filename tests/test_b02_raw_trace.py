@@ -84,8 +84,9 @@ def test_host_scoped_shards_and_merge_add_only(tmp_path, capsys):
     with pytest.raises(ValueError):
         append_events(tmp_path, [], host="BadHost_Upper")
 
+    fake_sk = "sk-" + "ant-api03-FakeSecretToken9876543210"
     recs_mac = [
-        _msg(1, "2026-12-10T08:00:00Z", "mac shard note alpha with key sk-ant-api03-FakeSecretToken9876543210", scope="main"),
+        _msg(1, "2026-12-10T08:00:00Z", f"mac shard note alpha with key {fake_sk}", scope="main"),
         _msg(2, "2026-12-10T08:05:00Z", "orch shard note beta", scope="orch"),
     ]
     res = append_events(tmp_path, recs_mac, host="mac-m4")
