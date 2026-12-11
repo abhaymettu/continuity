@@ -338,7 +338,8 @@ def _fts_fast_search(store: str, scope: str, query: str, k: int) -> list[dict] |
     """Fast <100ms FTS5-backed search returning verbatim message text when index.sqlite matches the log."""
     try:
         conn = index.open_index(store, scope, read_only=True)
-    except (FileNotFoundError, sqlite3.Error, ValueError, OSError):
+    except (FileNotFoundError, sqlite3.Error, ValueError, OSError) as err:
+        _ = err
         return None
     try:
         hits = index.fts(conn, query, None, k)
@@ -347,7 +348,8 @@ def _fts_fast_search(store: str, scope: str, query: str, k: int) -> list[dict] |
         seqs = [int(h["seq"]) for h in hits]
         qmarks = ",".join("?" * len(seqs))
         raw_map = dict(conn.execute(f"SELECT seq, text FROM messages WHERE seq IN ({qmarks})", seqs).fetchall())
-    except (index.QueryError, sqlite3.Error):
+    except (index.QueryError, sqlite3.Error) as err:
+        print(f"continuity: fts fast-search fell back to linear scan ({err})", file=sys.stderr)
         return None
     finally:
         conn.close()
@@ -365,6 +367,16 @@ def _fts_fast_search(store: str, scope: str, query: str, k: int) -> list[dict] |
     return out
 
 
+def _run_view_verb(t: Tree, a: argparse.Namespace) -> int:
+    mode = getattr(a, "mode", "auto")
+    use_pointers = mode == "pointers" or (mode == "auto" and not t.nodes and a.budget <= 16_384)
+    text, st = pointer_view(t, a.budget, hours=getattr(a, "hours", 24.0)) if use_pointers else view(t, a.budget)
+    sys.stdout.write(text)
+    if a.stats:
+        print(json.dumps(st), file=sys.stderr)
+    return 0
+
+
 def _run_read(a: argparse.Namespace) -> int:
     """The read-only verbs over one tree: view, zoom, search, stats."""
     if a.verb == "search":
@@ -375,16 +387,7 @@ def _run_read(a: argparse.Namespace) -> int:
             return 0
     t = Tree(a.store, a.scope)
     if a.verb == "view":
-        mode = getattr(a, "mode", "auto")
-        use_pointers = mode == "pointers" or (mode == "auto" and not t.nodes and a.budget <= 16_384)
-        if use_pointers:
-            text, st = pointer_view(t, a.budget, hours=getattr(a, "hours", 24.0))
-        else:
-            text, st = view(t, a.budget)
-        sys.stdout.write(text)
-        if a.stats:
-            print(json.dumps(st), file=sys.stderr)
-        return 0
+        return _run_view_verb(t, a)
     if a.verb == "zoom":
         sys.stdout.write(read.zoom(t, a.target))
         return 0

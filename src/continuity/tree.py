@@ -240,8 +240,8 @@ class Tree:
                         fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
                     fh.flush()
                     os.fsync(fh.fileno())
-        except OSError:
-            pass
+        except OSError as err:
+            os.write(2, f"continuity: events.jsonl mirror deferred ({err})\n".encode())
 
     # nodes
 

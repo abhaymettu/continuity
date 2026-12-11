@@ -124,6 +124,58 @@ def view(tree: Tree, budget: int) -> tuple[str, dict]:
                   "merged_live": merged_live, "dropped": dropped}
 
 
+def _build_episode_pointers(older: list[dict], scope: str, ep_cap: int) -> tuple[list[str], int]:
+    episodes: list[list[dict]] = []
+    cur_key = None
+    for m in older:
+        key = (m["at"][:10], m.get("thread") or "")
+        if key != cur_key:
+            episodes.append([m])
+            cur_key = key
+        else:
+            episodes[-1].append(m)
+    ep_lines: list[str] = []
+    for idx, grp in enumerate(episodes, 1):
+        freq = Counter(w for m in grp for w in words(m["text"]) if len(w) >= 3)
+        tags = ",".join(w for w, _ in freq.most_common(4)) or "dialogue"
+        ep_lines.append(f"ep-{idx:03d} {grp[0]['at'][:10]} [{scope}] {tags} ref={grp[0]['i']}..{grp[-1]['i']} ({len(grp)} turns)")
+    kept: list[str] = []
+    used = 0
+    for ln in reversed(ep_lines):
+        b = nbytes(ln) + 1
+        if used + b > ep_cap and kept:
+            break
+        kept.append(ln)
+        used += b
+    kept.reverse()
+    return kept, len(episodes)
+
+
+def _fit_verbatim_tail(recent: list[dict], vb_cap: int) -> list[str]:
+    kept: list[str] = []
+    used = 0
+    for m in reversed(recent):
+        ln = f"{m['i']}+1 {stamp(m['at'])} {m['who']}: {flat(m['text'])}"
+        b = nbytes(ln) + 1
+        if used + b > vb_cap:
+            if not kept and vb_cap > 32:
+                kept.append(ln.encode("utf-8")[: vb_cap - 1].decode("utf-8", "ignore"))
+            break
+        kept.append(ln)
+        used += b
+    kept.reverse()
+    return kept
+
+
+def _join_pointer_sections(head_ep: str, kept_eps: list[str], head_vb: str, kept_vb: list[str]) -> str:
+    parts: list[str] = []
+    if kept_eps:
+        parts.append(head_ep + "\n".join(kept_eps) + "\n")
+    if kept_vb:
+        parts.append(head_vb + "\n".join(kept_vb) + "\n")
+    return "\n".join(parts)
+
+
 def pointer_view(
     tree: Tree,
     budget: int = 16_384,
@@ -137,87 +189,22 @@ def pointer_view(
         return "", {"mode": "pointers", "bytes": 0, "episodes": 0, "verbatim_messages": 0, "messages": 0}
     anchor = now_dt if now_dt is not None else parse_at(tree.messages[-1]["at"])
     cutoff = anchor - timedelta(hours=hours)
-    older: list[dict] = []
-    recent: list[dict] = []
-    for m in tree.messages:
-        if parse_at(m["at"]) < cutoff:
-            older.append(m)
-        else:
-            recent.append(m)
-
-    # Group older messages into chronological extractive episodes (by calendar day + thread)
-    episodes: list[list[dict]] = []
-    cur_key = None
-    for m in older:
-        key = (m["at"][:10], m.get("thread") or "")
-        if key != cur_key:
-            episodes.append([m])
-            cur_key = key
-        else:
-            episodes[-1].append(m)
-
-    ep_lines: list[str] = []
-    for idx, grp in enumerate(episodes, 1):
-        start_seq = grp[0]["i"]
-        end_seq = grp[-1]["i"]
-        day = grp[0]["at"][:10]
-        freq = Counter(w for m in grp for w in words(m["text"]) if len(w) >= 3)
-        tags = ",".join(w for w, _ in freq.most_common(4)) or "dialogue"
-        ep_lines.append(
-            f"ep-{idx:03d} {day} [{tree.scope}] {tags} ref={start_seq}..{end_seq} ({len(grp)} turns)"
-        )
-
-    # Reserve up to 35% of budget for episode pointers (newest episodes win if capped)
-    ep_cap = max(512, int(budget * 0.35))
-    kept_eps: list[str] = []
-    ep_bytes = 0
-    for ln in reversed(ep_lines):
-        b = nbytes(ln) + 1
-        if ep_bytes + b > ep_cap and kept_eps:
-            break
-        kept_eps.append(ln)
-        ep_bytes += b
-    kept_eps.reverse()
-
-    # Fill remaining budget with newest verbatim recent turns (strictly under budget)
+    older = [m for m in tree.messages if parse_at(m["at"]) < cutoff]
+    recent = [m for m in tree.messages if parse_at(m["at"]) >= cutoff]
+    kept_eps, total_eps = _build_episode_pointers(older, tree.scope, max(512, int(budget * 0.35)))
     head_ep = "## Episode Pointers (zoom: `continuity read --from-seq A --to-seq B`)\n" if kept_eps else ""
     head_vb = "## Last 24h Verbatim\n" if recent else ""
     overhead = nbytes(head_ep) + sum(nbytes(x) + 1 for x in kept_eps) + (1 if kept_eps and recent else 0) + nbytes(head_vb)
-    vb_cap = max(0, budget - overhead - 1)
-    kept_vb: list[str] = []
-    vb_bytes = 0
-    for m in reversed(recent):
-        ln = f"{m['i']}+1 {stamp(m['at'])} {m['who']}: {flat(m['text'])}"
-        b = nbytes(ln) + 1
-        if vb_bytes + b > vb_cap:
-            if not kept_vb and vb_cap > 32:
-                ln = ln.encode("utf-8")[: vb_cap - 1].decode("utf-8", "ignore")
-                kept_vb.append(ln)
-                vb_bytes += nbytes(ln) + 1
-            break
-        kept_vb.append(ln)
-        vb_bytes += b
-    kept_vb.reverse()
-
-    parts: list[str] = []
-    if kept_eps:
-        parts.append(head_ep + "\n".join(kept_eps) + "\n")
-    if kept_vb:
-        parts.append(head_vb + "\n".join(kept_vb) + "\n")
-    text = "\n".join(parts)
+    kept_vb = _fit_verbatim_tail(recent, max(0, budget - overhead - 1))
+    text = _join_pointer_sections(head_ep, kept_eps, head_vb, kept_vb)
     while nbytes(text) >= budget and kept_eps:
         kept_eps.pop(0)
-        parts = []
-        if kept_eps:
-            parts.append(head_ep + "\n".join(kept_eps) + "\n")
-        if kept_vb:
-            parts.append(head_vb + "\n".join(kept_vb) + "\n")
-        text = "\n".join(parts)
+        text = _join_pointer_sections(head_ep, kept_eps, head_vb, kept_vb)
     return text, {
         "mode": "pointers",
         "bytes": nbytes(text),
         "episodes": len(kept_eps),
-        "total_episodes": len(episodes),
+        "total_episodes": total_eps,
         "verbatim_messages": len(kept_vb),
         "messages": tree.count,
     }

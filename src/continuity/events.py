@@ -39,16 +39,39 @@ def _read_jsonl_safe(path: Path) -> list[dict]:
     data = path.read_bytes()
     end = data.rfind(b"\n") + 1
     out: list[dict] = []
+    skipped = 0
     for raw in data[:end].splitlines():
         if not raw.strip():
             continue
         try:
             obj = json.loads(raw)
         except ValueError:
+            skipped += 1
             continue
         if isinstance(obj, dict):
             out.append(obj)
+    if skipped:
+        os.write(2, f"continuity: skipped {skipped} malformed line(s) in {path.name}\n".encode())
     return out
+
+
+def _normalize_event(m: dict, host: str | None) -> tuple[tuple[str, str], dict, int, int]:
+    mid, text, who, at = m.get("id"), m.get("text"), m.get("who"), m.get("at")
+    scope = str(m.get("scope") or "main")
+    if not SCOPE.match(scope):
+        raise ValueError(f"bad scope {scope!r}")
+    if not (isinstance(mid, str) and mid and isinstance(text, str) and isinstance(who, str) and isinstance(at, str)):
+        raise ValueError(f"event needs string id, at, who, text: {str(m)[:200]}")
+    parse_at(at)
+    clean_text, n_sec, n_inj = sanitize_ingest(text)
+    thread = m.get("thread")
+    rec = {
+        "id": mid, "at": at, "who": clean(who), "text": clean_text,
+        "thread": clean(thread) if isinstance(thread, str) else thread, "scope": scope,
+    }
+    if host is not None:
+        rec["host"] = host
+    return (scope, mid), rec, n_sec, n_inj
 
 
 def append_events(
@@ -60,40 +83,18 @@ def append_events(
     root = Path(store)
     root.mkdir(parents=True, exist_ok=True)
     target = shard_path(root, host)
-    lock_path = root / ".events.lock"
-    added = 0
-    redacted = 0
-    stripped = 0
-    with open(lock_path, "a") as lk:
+    added, redacted, stripped = 0, 0, 0
+    with open(root / ".events.lock", "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         existing = {(str(r.get("scope") or "main"), str(r.get("id") or "")) for r in _read_jsonl_safe(target)}
         to_write: list[dict] = []
         for m in records:
-            mid, text, who, at = m.get("id"), m.get("text"), m.get("who"), m.get("at")
-            scope = str(m.get("scope") or "main")
-            if not SCOPE.match(scope):
-                raise ValueError(f"bad scope {scope!r}")
-            if not (isinstance(mid, str) and mid and isinstance(text, str) and isinstance(who, str) and isinstance(at, str)):
-                raise ValueError(f"event needs string id, at, who, text: {str(m)[:200]}")
-            parse_at(at)
-            key = (scope, mid)
+            key, rec, n_sec, n_inj = _normalize_event(m, host)
             if key in existing:
                 continue
             existing.add(key)
-            clean_text, n_sec, n_inj = sanitize_ingest(text)
             redacted += n_sec
             stripped += n_inj
-            thread = m.get("thread")
-            rec = {
-                "id": mid,
-                "at": at,
-                "who": clean(who),
-                "text": clean_text,
-                "thread": clean(thread) if isinstance(thread, str) else thread,
-                "scope": scope,
-            }
-            if host is not None:
-                rec["host"] = host
             to_write.append(rec)
         if to_write:
             with open(target, "a", encoding="utf-8") as fh:
