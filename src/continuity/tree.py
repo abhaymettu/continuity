@@ -205,10 +205,16 @@ class Tree:
         for m in new:
             thread = m.get("thread")
             text, n, n_inj = sanitize_ingest(m["text"])
-            self.redacted += n
-            self.stripped_injections += n_inj
-            rec = {"i": self.count, "id": m["id"], "at": m["at"], "who": clean(m["who"]), "text": text,
-                   "thread": clean(thread) if isinstance(thread, str) else thread}
+            who_s, w_n, w_inj = sanitize_ingest(m["who"])
+            if isinstance(thread, str):
+                th_s, t_n, t_inj = sanitize_ingest(thread)
+                clean_th: str | None = clean(th_s)
+            else:
+                clean_th, t_n, t_inj = thread, 0, 0
+            self.redacted += n + w_n + t_n
+            self.stripped_injections += n_inj + w_inj + t_inj
+            rec = {"i": self.count, "id": m["id"], "at": m["at"], "who": clean(who_s), "text": text,
+                   "thread": clean_th}
             self._append("messages.jsonl", rec)
             self.messages.append(rec)
             self.ids[rec["id"]] = rec["i"]
@@ -227,6 +233,13 @@ class Tree:
         try:
             with open(lock_path, "a") as lk:
                 fcntl.flock(lk, fcntl.LOCK_EX)
+                if target.exists():
+                    raw = target.read_bytes()
+                    if raw and not raw.endswith(b"\n"):
+                        with open(target, "r+b") as tf:
+                            tf.truncate(raw.rfind(b"\n") + 1)
+                            tf.flush()
+                            os.fsync(tf.fileno())
                 with open(target, "a", encoding="utf-8") as fh:
                     for rec in self.messages[new_start:]:
                         ev = {

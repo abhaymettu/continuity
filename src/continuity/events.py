@@ -55,6 +55,20 @@ def _read_jsonl_safe(path: Path) -> list[dict]:
     return out
 
 
+def _repair_partial_tail(target: Path) -> None:
+    """Truncate an unterminated trailing partial line (from a mid-write crash) before appending new records."""
+    if not target.exists():
+        return
+    data = target.read_bytes()
+    if not data or data.endswith(b"\n"):
+        return
+    valid_end = data.rfind(b"\n") + 1
+    with open(target, "r+b") as fh:
+        fh.truncate(valid_end)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def _normalize_event(m: dict, host: str | None) -> tuple[tuple[str, str], dict, int, int]:
     mid, text, who, at = m.get("id"), m.get("text"), m.get("who"), m.get("at")
     scope = str(m.get("scope") or "main")
@@ -64,14 +78,20 @@ def _normalize_event(m: dict, host: str | None) -> tuple[tuple[str, str], dict, 
         raise ValueError(f"event needs string id, at, who, text: {str(m)[:200]}")
     parse_at(at)
     clean_text, n_sec, n_inj = sanitize_ingest(text)
+    clean_who, w_sec, w_inj = sanitize_ingest(who)
     thread = m.get("thread")
+    if isinstance(thread, str):
+        clean_thread, t_sec, t_inj = sanitize_ingest(thread)
+        clean_thread = clean(clean_thread)
+    else:
+        clean_thread, t_sec, t_inj = thread, 0, 0
     rec = {
-        "id": mid, "at": at, "who": clean(who), "text": clean_text,
-        "thread": clean(thread) if isinstance(thread, str) else thread, "scope": scope,
+        "id": mid, "at": at, "who": clean(clean_who), "text": clean_text,
+        "thread": clean_thread, "scope": scope,
     }
     if host is not None:
         rec["host"] = host
-    return (scope, mid), rec, n_sec, n_inj
+    return (scope, mid), rec, n_sec + w_sec + t_sec, n_inj + w_inj + t_inj
 
 
 def append_events(
@@ -86,6 +106,7 @@ def append_events(
     added, redacted, stripped = 0, 0, 0
     with open(root / ".events.lock", "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
+        _repair_partial_tail(target)
         existing = {(str(r.get("scope") or "main"), str(r.get("id") or "")) for r in _read_jsonl_safe(target)}
         to_write: list[dict] = []
         for m in records:
@@ -111,18 +132,20 @@ def merge_shards(store: str | os.PathLike, scopes: set[str] | None = None) -> di
     root = Path(store)
     if not root.exists():
         return {"shards": [], "added": {}}
-    files = sorted(p for p in root.iterdir() if p.is_file() and re.fullmatch(r"events(?:\.[a-z0-9][a-z0-9-]{0,31})?\.jsonl", p.name))
     grouped: dict[str, list[dict]] = {}
     shard_names: list[str] = []
-    for f in files:
-        shard_names.append(f.name)
-        for rec in _read_jsonl_safe(f):
-            sc = str(rec.get("scope") or "main")
-            if not SCOPE.match(sc):
-                continue
-            if scopes is not None and sc not in scopes:
-                continue
-            grouped.setdefault(sc, []).append(rec)
+    with open(root / ".events.lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        files = sorted(p for p in root.iterdir() if p.is_file() and re.fullmatch(r"events(?:\.[a-z0-9][a-z0-9-]{0,31})?\.jsonl", p.name))
+        for f in files:
+            shard_names.append(f.name)
+            for rec in _read_jsonl_safe(f):
+                sc = str(rec.get("scope") or "main")
+                if not SCOPE.match(sc):
+                    continue
+                if scopes is not None and sc not in scopes:
+                    continue
+                grouped.setdefault(sc, []).append(rec)
     added: dict[str, int] = {}
     redacted = 0
     stripped = 0
@@ -132,8 +155,8 @@ def merge_shards(store: str | os.PathLike, scopes: set[str] | None = None) -> di
             added[sc] = n
             redacted += t.redacted
             stripped += t.stripped_injections
-        if n:
-            index.refresh(root, sc)
+            if n:
+                index.refresh(root, sc)
     return {
         "shards": shard_names,
         "added": added,

@@ -346,8 +346,11 @@ def _fts_fast_search(store: str, scope: str, query: str, k: int) -> list[dict] |
         if not hits:
             return None
         seqs = [int(h["seq"]) for h in hits]
-        qmarks = ",".join("?" * len(seqs))
-        raw_map = dict(conn.execute(f"SELECT seq, text FROM messages WHERE seq IN ({qmarks})", seqs).fetchall())
+        raw_map: dict[int, str] = {}
+        for i in range(0, len(seqs), 500):
+            chunk = seqs[i : i + 500]
+            qmarks = ",".join("?" * len(chunk))
+            raw_map.update(conn.execute(f"SELECT seq, text FROM messages WHERE seq IN ({qmarks})", chunk).fetchall())
     except (index.QueryError, sqlite3.Error) as err:
         print(f"continuity: fts fast-search fell back to linear scan ({err})", file=sys.stderr)
         return None
@@ -367,9 +370,16 @@ def _fts_fast_search(store: str, scope: str, query: str, k: int) -> list[dict] |
     return out
 
 
+def _tree_is_frozen_or_empty(t: Tree) -> bool:
+    if not t.nodes:
+        return True
+    max_covered = max((((i + 1) << l) - 1 for (l, i) in t.nodes), default=-1)
+    return len(t.messages) > max_covered + 1
+
+
 def _run_view_verb(t: Tree, a: argparse.Namespace) -> int:
     mode = getattr(a, "mode", "auto")
-    use_pointers = mode == "pointers" or (mode == "auto" and not t.nodes and a.budget <= 16_384)
+    use_pointers = mode == "pointers" or (mode == "auto" and _tree_is_frozen_or_empty(t) and a.budget <= 16_384)
     text, st = pointer_view(t, a.budget, hours=getattr(a, "hours", 24.0)) if use_pointers else view(t, a.budget)
     sys.stdout.write(text)
     if a.stats:

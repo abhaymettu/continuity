@@ -34,13 +34,15 @@ PATTERNS = [
                r"(?=[^\s\"',;]*[0-9])[A-Za-z0-9_\-./+=~!@#%^&*]{8,}"),
 ]
 
-_HIGH_ENTROPY_CAND = re.compile(r"(?<![A-Za-z0-9_./:-])[A-Za-z0-9_+=-]{24,}(?![A-Za-z0-9_./:-])")
+_HIGH_ENTROPY_CAND = re.compile(r"(?<![A-Za-z0-9_+=-])[A-Za-z0-9_+/=-]{24,}(?![A-Za-z0-9_+=-])")
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_PATH_SEG_RE = re.compile(r"^[a-z0-9._-]+$")
+_WORD_SLUG_RE = re.compile(r"^(?:[A-Z][a-z]{1,}|[a-z]{2,}|\d+)(?:[-_](?:[A-Z][a-z]{1,}|[a-z]{2,}|\d+)){2,}$")
 
 INJECTION_PATTERNS = [
-    re.compile(r"(?is)<system\b[^>]*>.*?</system>"),
-    re.compile(r"(?is)</?untrusted[-_a-z0-9]*\b[^>]*>"),
+    re.compile(r"(?is)<system(?:-reminder)?\b[^>]*>.*?</system(?:-reminder)?>"),
+    re.compile(r"(?is)</?(?:system(?:-reminder)?|instructions?|lane_memory|untrusted[-_a-z0-9]*)\b[^>]*>"),
     re.compile(r"(?i)<\|(?:im_start|im_end|endoftext|system)\|>\s*"),
     re.compile(r"(?i)\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?)\b"),
 ]
@@ -57,18 +59,25 @@ def shannon_entropy(token: str) -> float:
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
 
 
+def _looks_like_path(token: str) -> bool:
+    if "/" not in token:
+        return False
+    if token.startswith("/"):
+        return True
+    segs = [s for s in token.split("/") if s]
+    plain = sum(1 for s in segs if _PATH_SEG_RE.match(s.lower()) and len(s) <= 24)
+    return len(segs) >= 2 and plain >= 2
+
+
 def _is_high_entropy_secret(token: str) -> bool:
-    if len(token) < 24 or _HEX_RE.match(token) or _UUID_RE.match(token):
+    if len(token) < 24 or _HEX_RE.match(token) or _UUID_RE.match(token) or _WORD_SLUG_RE.match(token):
         return False
-    classes = (
-        any(c.islower() for c in token)
-        + any(c.isupper() for c in token)
-        + any(c.isdigit() for c in token)
-        + any(c in "_-+=" for c in token)
-    )
-    if classes < 3:
+    if _looks_like_path(token):
         return False
-    return shannon_entropy(token) >= 4.2
+    has_low = any(c.islower() for c in token)
+    has_up = any(c.isupper() for c in token)
+    has_dig_or_sym = any(c.isdigit() or c in "_-+/=" for c in token)
+    return has_low and has_up and has_dig_or_sym and shannon_entropy(token) >= 4.2
 
 
 def redact_secrets(text: str) -> tuple[str, int]:
@@ -84,6 +93,16 @@ def redact_secrets(text: str) -> tuple[str, int]:
         if _is_high_entropy_secret(tok):
             total += 1
             return MARK
+        if "/" in tok:
+            parts = tok.split("/")
+            changed = False
+            for i, seg in enumerate(parts):
+                if len(seg) >= 24 and _is_high_entropy_secret(seg):
+                    parts[i] = MARK
+                    total += 1
+                    changed = True
+            if changed:
+                return "/".join(parts)
         return tok
 
     text = _HIGH_ENTROPY_CAND.sub(_ent_repl, text)
