@@ -213,6 +213,7 @@ class Tree:
             self.messages.append(rec)
             self.ids[rec["id"]] = rec["i"]
         if new:
+            self.index["built_at"] = datetime.now(UTC).isoformat(timespec="seconds")
             self.sync()
             self.save_index()
             self._mirror_canonical_events(new_start=self.count - len(new))
