@@ -37,7 +37,7 @@ PATTERNS = [
 _HIGH_ENTROPY_CAND = re.compile(r"(?<![A-Za-z0-9_+=-])[A-Za-z0-9_+/=-]{24,}(?![A-Za-z0-9_+=-])")
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-_PATH_SEG_RE = re.compile(r"^[a-z0-9._-]+$")
+_PATH_SEG_RE = re.compile(r"^(?:\d+-[A-Z][a-z0-9._-]*|[A-Z][a-z0-9._-]*|[a-z0-9._-]+)$")
 _WORD_SLUG_RE = re.compile(r"^(?:[A-Z][a-z]{1,}|[a-z]{2,}|\d+)(?:[-_](?:[A-Z][a-z]{1,}|[a-z]{2,}|\d+)){2,}$")
 
 INJECTION_PATTERNS = [
@@ -65,7 +65,7 @@ def _looks_like_path(token: str) -> bool:
     if token.startswith("/"):
         return True
     segs = [s for s in token.split("/") if s]
-    plain = sum(1 for s in segs if _PATH_SEG_RE.match(s.lower()) and len(s) <= 24)
+    plain = sum(1 for s in segs if _PATH_SEG_RE.match(s) and len(s) <= 24)
     return len(segs) >= 2 and plain >= 2
 
 

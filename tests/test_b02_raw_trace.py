@@ -151,3 +151,20 @@ def test_crash_partial_tail_repaired_before_append_and_sanitizes_metadata(tmp_pa
     assert cli(["view", "--store", str(tmp_path), "--scope", "main", "--budget", "4000"]) == 0
     out = capsys.readouterr().out
     assert "fresh msg" in out and "Last 24h Verbatim" in out
+
+
+def test_slash_base64_and_aws_shape_secrets_redacted_while_real_paths_preserved():
+    from continuity.redact import redact_secrets
+
+    aws_like = "wJalrXUtnFEMI/" + "K7MDENG/bPxRfiCY9xK4mP2q"
+    b64_short_segs = "Ab3Cd4Ef5Gh6Ij7/" + "Kl8Mn9Op0Qr1St2Uv3"
+    safe = (
+        "edited src/continuity/events.py and /opt/vault/05-Notes/Memory.md "
+        "and 03-Resources/Guides/Memory-Stack-Overhaul-2026.md"
+    )
+    red, n = redact_secrets(f"{safe} key1={aws_like} key2={b64_short_segs}")
+    assert n >= 2
+    assert "bPxRfiCY9xK4mP2q" not in red and "Kl8Mn9Op0Qr1St2Uv3" not in red
+    assert "src/continuity/events.py" in red
+    assert "/opt/vault/05-Notes/Memory.md" in red
+    assert "03-Resources/Guides/Memory-Stack-Overhaul-2026.md" in red
